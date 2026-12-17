@@ -1,12 +1,10 @@
-using System.Windows.Shapes;
+using ShapePath = System.Windows.Shapes.Path;
 using System.Windows.Interop;
 namespace Liangtu;
 
 public sealed class CaptureWindow : Window
 {
     readonly Canvas canvas = new();
-    readonly Rectangle selection = new() { Stroke = Brushes.White, StrokeThickness = 1, Fill = new SolidColorBrush(Color.FromArgb(12, 255, 255, 255)) };
-    readonly Rectangle shade = new() { Fill = new SolidColorBrush(Color.FromArgb(60, 0, 0, 0)) };
     readonly BitmapSource screenshot;
     readonly System.Drawing.Rectangle bounds;
     readonly Action<BitmapSource, Rect> done;
@@ -23,18 +21,55 @@ public sealed class CaptureWindow : Window
         Title = "晾图 · 框选截图"; WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.NoResize;
         Topmost = true; ShowInTaskbar = false; Cursor = Cursors.Cross;
         Background = new ImageBrush(screenshot) { Stretch = Stretch.Fill }; Content = canvas;
-        canvas.Children.Add(shade); canvas.Children.Add(selection);
-        var help = new TextBlock { Text = "拖动选择截图区域 · Esc 取消", FontFamily = Theme.Font, Foreground = Brushes.White, Background = Theme.Brush("#D0202125"), Padding = new Thickness(16, 9, 16, 9), FontSize = 14 };
-        canvas.Children.Add(help); Canvas.SetLeft(help, 40); Canvas.SetTop(help, 40);
-        SourceInitialized += (_, _) => Place(); Loaded += (_, _) => { Place(); Activate(); };
-        DpiChanged += (_, _) => { if (!placing) Dispatcher.BeginInvoke(Place, DispatcherPriority.Loaded); };
-        SizeChanged += (_, _) => { shade.Width = ActualWidth; shade.Height = ActualHeight; };
+        var desktop = new RectangleGeometry();
+        var hole = new RectangleGeometry();
+        var shade = new ShapePath {
+            Data = new CombinedGeometry(GeometryCombineMode.Exclude, desktop, hole),
+            Fill = new SolidColorBrush(Color.FromArgb(60, 0, 0, 0))
+        };
+        canvas.Children.Add(shade);
+        canvas.Children.Add(new ShapePath { Data = hole, Stroke = Brushes.White, StrokeThickness = 1 });
+        var help = new TextBlock { Text = "拖动选择截图区域 · 右键或 Esc 取消", FontFamily = Theme.Font, Foreground = Brushes.White, Background = Theme.Brush("#D0202125"), Padding = new Thickness(16, 9, 16, 9), FontSize = 14 };
+        canvas.Children.Add(help);
+        var dimensions = new TextBlock { FontFamily = Theme.Font, Foreground = Brushes.White, FontSize = 13 };
+        var badge = new Border { Child = dimensions, Padding = new Thickness(8, 4, 8, 4), CornerRadius = new CornerRadius(4),
+            Background = Theme.Brush("#E0202125"), Visibility = Visibility.Collapsed, IsHitTestVisible = false };
+        canvas.Children.Add(badge);
+        var monitor = System.Windows.Forms.Screen.FromPoint(Pointer()).Bounds;
+        var screens = System.Windows.Forms.Screen.AllScreens.Select(s => s.Bounds).ToArray();
+        var origin = bounds.Contains(monitor.Location) ? monitor.Location : bounds.Location;
+        void PositionHelp()
+        {
+            if (!IsVisible) return;
+            var corner = canvas.PointFromScreen(new Point(origin.X, origin.Y));
+            Canvas.SetLeft(help, corner.X + 40);
+            Canvas.SetTop(help, corner.Y + 40);
+        }
+        SourceInitialized += (_, _) => Place(); Loaded += (_, _) => { Place(); PositionHelp(); Activate(); };
+        DpiChanged += (_, _) => { if (!placing) Dispatcher.BeginInvoke(() => { if (IsVisible) { Place(); PositionHelp(); } }, DispatcherPriority.Loaded); };
+        canvas.SizeChanged += (_, e) => desktop.Rect = new Rect(e.NewSize);
         MouseLeftButtonDown += (_, e) => { start = Pointer(); canvas.CaptureMouse(); e.Handled = true; };
         MouseMove += (_, _) => {
             if (start is not System.Drawing.Point first) return;
             var physical = ScreenPixels.Selection(first, Pointer(), bounds);
-            var a = PointFromScreen(new Point(physical.Left, physical.Top)); var b = PointFromScreen(new Point(physical.Right, physical.Bottom));
-            Canvas.SetLeft(selection, a.X); Canvas.SetTop(selection, a.Y); selection.Width = Math.Max(0, b.X - a.X); selection.Height = Math.Max(0, b.Y - a.Y);
+            var a = canvas.PointFromScreen(new Point(physical.Left, physical.Top));
+            var b = canvas.PointFromScreen(new Point(physical.Right, physical.Bottom));
+            hole.Rect = new Rect(a, b);
+            help.Visibility = Visibility.Collapsed;
+            dimensions.Text = $"{physical.Width} × {physical.Height} px";
+            badge.Visibility = Visibility.Visible;
+            badge.Measure(canvas.RenderSize);
+            var size = badge.DesiredSize;
+            // Staggered monitors can leave gaps inside the virtual desktop.
+            var screen = screens.FirstOrDefault(s => s.Contains(physical.Location), monitor);
+            var visible = System.Drawing.Rectangle.Intersect(screen, bounds);
+            if (visible.IsEmpty) visible = bounds;
+            var min = canvas.PointFromScreen(new Point(visible.Left, visible.Top));
+            var max = canvas.PointFromScreen(new Point(visible.Right, visible.Bottom));
+            var y = a.Y - size.Height - 6;
+            if (y < min.Y) y = b.Y + 6 + size.Height <= max.Y ? b.Y + 6 : a.Y + 6;
+            Canvas.SetLeft(badge, Math.Clamp(a.X, min.X, Math.Max(min.X, max.X - size.Width)));
+            Canvas.SetTop(badge, Math.Clamp(y, min.Y, Math.Max(min.Y, max.Y - size.Height)));
         };
         MouseLeftButtonUp += (_, e) => {
             if (start is not System.Drawing.Point first) return;
@@ -43,6 +78,7 @@ public sealed class CaptureWindow : Window
             if (image != null) done(image, new Rect(physical.Left, physical.Top, physical.Width, physical.Height));
             e.Handled = true;
         };
+        MouseRightButtonDown += (_, e) => { e.Handled = true; Close(); };
         KeyDown += (_, e) => { if (e.Key == Key.Escape) Close(); };
         Closed += (_, _) => { start = null; if (Mouse.Captured == canvas) canvas.ReleaseMouseCapture(); };
     }

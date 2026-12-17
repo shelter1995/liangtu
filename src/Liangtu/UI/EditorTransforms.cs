@@ -4,7 +4,7 @@ public sealed partial class EditorWindow
 {
     // Handles live in image coordinates; their drawn and hit areas are divided by
     // zoom so they retain the same DIP size as the document zooms.
-    enum ObjectHandle { TopLeft, TopRight, BottomRight, BottomLeft, Rotate }
+    internal enum ObjectHandle { TopLeft, TopRight, BottomRight, BottomLeft, Rotate }
     readonly Dictionary<ObjectHandle, Point> transformHandles = new();
     ObjectHandle? transformHandle;
     Rect transformBounds;
@@ -146,11 +146,28 @@ public sealed partial class EditorWindow
     {
         if (selectionStart is not Point origin || transformHandle is not ObjectHandle handle || transformBounds.IsEmpty
             || !double.IsFinite(point.X) || !double.IsFinite(point.Y)) return;
+        var (matrix, result) = TransformObject(transformBounds, handle, origin, point, constrain, textBefore);
+        if (shapeBefore != null) {
+            var index = shapes.FindIndex(s => s.Id == shapeBefore.Id);
+            if (index >= 0) shapes[index] = matrix.IsIdentity ? shapeBefore : shapeBefore.Apply(new MatrixTransform(matrix));
+            RebuildShapeViews();
+        }
+        if (result != null) {
+            var index = texts.FindIndex(t => t.Id == result.Id);
+            if (index < 0) return;
+            texts[index] = result;
+            ApplyTextView(result); ReadTextStyle(result); SyncTextProperties(); UpdateSelectionView();
+        }
+    }
+
+    internal static (Matrix matrix, TextAnnotation? text) TransformObject(Rect transformBounds, ObjectHandle handle,
+        Point origin, Point point, bool constrain, TextAnnotation? textBefore)
+    {
         var matrix = Matrix.Identity;
         double factor = 1, angle = 0;
         if (handle == ObjectHandle.Rotate) {
             var center = new Point(transformBounds.X + transformBounds.Width / 2, transformBounds.Y + transformBounds.Height / 2);
-            if ((point - center).Length < 1e-6 || (origin - center).Length < 1e-6) return;
+            if ((point - center).Length < 1e-6 || (origin - center).Length < 1e-6) return (matrix, textBefore);
             angle = (Math.Atan2(point.Y - center.Y, point.X - center.X) - Math.Atan2(origin.Y - center.Y, origin.X - center.X)) * 180 / Math.PI;
             if (constrain) angle = Math.Round(angle / 15) * 15;
             matrix.RotateAt(angle, center.X, center.Y);
@@ -168,26 +185,17 @@ public sealed partial class EditorWindow
             }
             matrix.ScaleAt(sx, sy, anchor.X, anchor.Y);
         }
-        if (shapeBefore != null) {
-            var index = shapes.FindIndex(s => s.Id == shapeBefore.Id);
-            if (index >= 0) shapes[index] = matrix.IsIdentity ? shapeBefore : shapeBefore.Apply(new MatrixTransform(matrix));
-            RebuildShapeViews();
+        if (textBefore == null || matrix.IsIdentity) return (matrix, textBefore);
+        var position = matrix.Transform(new Point(textBefore.X, textBefore.Y));
+        var result = textBefore with { X = position.X, Y = position.Y, FontSize = textBefore.FontSize * factor, Angle = textBefore.Angle + angle };
+        if (handle != ObjectHandle.Rotate) {
+            // Native TextBox padding/minimum width do not scale with the font.
+            // Re-anchor the opposite corner after measuring the actual layout.
+            var actual = TextBounds(result);
+            bool left = handle is ObjectHandle.TopLeft or ObjectHandle.BottomLeft, top = handle is ObjectHandle.TopLeft or ObjectHandle.TopRight;
+            result = result with { X = result.X + (left ? transformBounds.Right - actual.Right : transformBounds.Left - actual.Left),
+                Y = result.Y + (top ? transformBounds.Bottom - actual.Bottom : transformBounds.Top - actual.Top) };
         }
-        if (textBefore != null) {
-            var index = texts.FindIndex(t => t.Id == textBefore.Id);
-            if (index < 0) return;
-            var position = matrix.Transform(new Point(textBefore.X, textBefore.Y));
-            var result = textBefore with { X = position.X, Y = position.Y, FontSize = textBefore.FontSize * factor, Angle = textBefore.Angle + angle };
-            if (handle != ObjectHandle.Rotate) {
-                // Native TextBox padding/minimum width do not scale with the font.
-                // Re-anchor the opposite corner after measuring the actual layout.
-                var actual = TextBounds(result);
-                bool left = handle is ObjectHandle.TopLeft or ObjectHandle.BottomLeft, top = handle is ObjectHandle.TopLeft or ObjectHandle.TopRight;
-                result = result with { X = result.X + (left ? transformBounds.Right - actual.Right : transformBounds.Left - actual.Left),
-                    Y = result.Y + (top ? transformBounds.Bottom - actual.Bottom : transformBounds.Top - actual.Top) };
-            }
-            texts[index] = matrix.IsIdentity ? textBefore : result;
-            ApplyTextView(texts[index]); ReadTextStyle(texts[index]); SyncTextProperties(); UpdateSelectionView();
-        }
+        return (matrix, result);
     }
 }

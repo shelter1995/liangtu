@@ -23,6 +23,18 @@ public sealed partial class App
         Line.Retract(); updateWindow = new UpdateWindow(ApplyPreparedUpdate, Settings.IncludePreviewUpdates, value => { Settings.IncludePreviewUpdates = value; Settings.Save(); });
         updateWindow.Closed += (_, _) => updateWindow = null; WindowPresenter.Show(updateWindow, Line.Screen);
     }
+    internal async Task<bool> CloseEditorsBeforeShutdown()
+    {
+        foreach (var window in Windows.Cast<Window>().Where(w => w is EditorWindow or TrimWindow).ToArray()) {
+            if (!Windows.Cast<Window>().Contains(window)) continue;
+            // Closing a saving video would cancel its export.
+            if (window is not (EditorWindow { IsSaving: true } or TrimWindow { IsSaving: true })) window.Close();
+            var pending = window is EditorWindow editor ? editor.PendingSaveTask : ((TrimWindow)window).PendingSaveTask;
+            if (pending != null) await pending;
+            if (Windows.Cast<Window>().Contains(window)) return false;
+        }
+        return true;
+    }
     Task<bool> ApplyPreparedUpdate(PreparedUpdate prepared) => ApplyPreparedUpdateCore(() => Task.Run(prepared.LaunchAfterExit), Shutdown);
     internal async Task<bool> ApplyPreparedUpdateCore(Func<Task> launchAfterExit, Action shutdown)
     {
@@ -30,10 +42,7 @@ public sealed partial class App
         updateHandoff = true; ++captureGeneration;
         var disabled = new List<(Window window, bool enabled)>();
         try {
-            foreach (var window in Windows.Cast<Window>().Where(w => w is EditorWindow or TrimWindow).ToArray()) {
-                if (window is TrimWindow { HasPendingSelection: true } && MessageBox.Show(window, "视频编辑内容尚未保存。继续升级会放弃标注和裁剪选区，原视频保持不变。", "更新前确认", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel) != MessageBoxResult.OK) return false;
-                window.Close(); if (Windows.Cast<Window>().Contains(window)) return false;
-            }
+            if (!await CloseEditorsBeforeShutdown()) return false;
             foreach (Window window in Windows) { disabled.Add((window, window.IsEnabled)); window.IsEnabled = false; }
             if (!await Captures.Settle()) throw new InvalidOperationException("截图尚未保存，更新已暂缓。截图仍保留在内存中，请检查保存位置或磁盘空间后重试。");
             if (!await Store.FinishCopyBeforeExit()) throw new InvalidOperationException("剪贴板仍被占用，更新已暂缓，请完成粘贴后重试。");

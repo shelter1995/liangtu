@@ -14,6 +14,28 @@ internal static class ClipboardWriteChecks
             try { await body(); log.Add("PASS " + name); }
             catch (Exception e) { log.Add("FAIL " + name + ": " + e); }
         }
+        await Check("store returns Published only for the newest copy and Cancelled during exit", async () => {
+            var photo = new Photo { Path = Path.Combine(Settings.Root, "outcome.mp4") };
+            int signals = 0, errors = 0;
+            var store = new Store(new Settings(), new ClipboardWriter(_ => { }, () => { }, _ => true, (_, _) => Task.CompletedTask));
+            store.Copied += _ => signals++;
+            store.Error += _ => errors++;
+            var older = store.Copy(photo);
+            var newer = store.Copy(photo);
+            Assert(await older == CopyOutcome.Cancelled);
+            Assert(await newer == CopyOutcome.Published);
+            Assert(await store.FinishCopyBeforeExit());
+            Assert(await store.Copy(photo) == CopyOutcome.Cancelled);
+            Assert(signals == 1 && errors == 0);
+        });
+        await Check("store returns Superseded and reports an external update before publication", async () => {
+            int signals = 0, errors = 0;
+            var store = new Store(new Settings(), new ClipboardWriter(_ => { }, () => throw new Exception("Unexpected flush"), _ => false));
+            store.Copied += _ => signals++;
+            store.Error += _ => errors++;
+            Assert(await store.Copy(new Photo { Path = Path.Combine(Settings.Root, "lost.mp4") }) == CopyOutcome.Superseded);
+            Assert(signals == 0 && errors == 1);
+        });
         await Check("clipboard success is reported at publication before persistence waits", async () => {
             var persistence = new TaskCompletionSource(); var published = new TaskCompletionSource(); int signals = 0;
             var file = Path.Combine(Settings.Root, "publication.bin"); File.WriteAllBytes(file, new byte[] { 1 });
@@ -35,7 +57,7 @@ internal static class ClipboardWriteChecks
             int checks = 0, notified = 0, errors = 0, flushes = 0;
             var writer = new ClipboardWriter(_ => { }, () => flushes++, _ => ++checks == 1, (_, _) => Task.CompletedTask);
             var store = new Store(new Settings(), writer); store.Copied += _ => notified++; store.Error += _ => errors++;
-            await store.Copy(new Photo { Path = Path.Combine(Settings.Root, "publication.mp4") });
+            Assert(await store.Copy(new Photo { Path = Path.Combine(Settings.Root, "publication.mp4") }) == CopyOutcome.Published);
             Assert(notified == 1 && errors == 0 && flushes == 0);
         });
         await Check("exit waits for persistence after the copied feedback and rejects new copies", async () => {

@@ -5,6 +5,8 @@ public sealed partial class EditorWindow : Window
 {
     readonly App app;
     readonly Photo photo;
+    readonly FileVersionStamp? sourceStamp;
+    readonly bool needsSeparateEdit;
     readonly EditHistory history;
     readonly Canvas canvas = new() { Background = Brushes.Transparent, ClipToBounds = true };
     readonly Image image = new();
@@ -21,14 +23,23 @@ public sealed partial class EditorWindow : Window
     Shape? active;
     Polyline? stroke;
     RasterEraser? eraser;
-    bool saving;
+    bool saving, discardConfirmed;
+    internal bool IsDirty => history.IsDirty;
+    internal bool IsSaving => saving;
+    internal Task? PendingSaveTask { get; private set; }
+    internal string PhotoPath => System.IO.Path.GetFullPath(photo.Path);
+    internal Func<MessageBoxResult>? ConfirmDiscard { get; set; }
+    internal Func<bool, SaveTargetDecision>? ConfirmSaveTarget { get; set; }
+    internal void CloseWithoutPrompt() { discardConfirmed = true; Close(); }
     internal EditorViewport Viewport => viewport;
     bool Drawing => start != null || eraser != null || selectionStart != null;
 
     public EditorWindow(App app, Photo photo)
     {
         this.app = app; this.photo = photo;
+        sourceStamp = FileVersionStamp.Capture(photo.Path);
         history = new EditHistory(MediaTools.LoadImage(photo.Path));
+        needsSeparateEdit = MediaTools.NeedsSeparateEdit(photo.Path);
         color = AnnotationColors.Parse(app.Settings.AnnotationColor);
         InitializeTextDefaults();
         Title = System.IO.Path.GetFileName(photo.Path) + " — 标注";
@@ -59,7 +70,13 @@ public sealed partial class EditorWindow : Window
         Closing += (_, e) => {
             if (saving) { e.Cancel = true; return; }
             CancelStroke(); CommitText();
-            if (history.IsDirty && MessageBox.Show(this, "放弃尚未保存的标注？", "晾图", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) e.Cancel = true;
+            if (discardConfirmed || !IsDirty) return;
+            var choice = ConfirmDiscard?.Invoke() ?? MessageBox.Show(this,
+                "图片标注尚未保存。\n\n选择“是”保存后关闭，“否”放弃修改并关闭，“取消”继续编辑。",
+                "晾图", MessageBoxButton.YesNoCancel, MessageBoxImage.Question, MessageBoxResult.Cancel);
+            if (choice == MessageBoxResult.No) { discardConfirmed = true; return; }
+            e.Cancel = true;
+            if (choice == MessageBoxResult.Yes) Save();
         };
     }
     void Restore()
@@ -68,9 +85,12 @@ public sealed partial class EditorWindow : Window
         var bitmap = history.Current.Image; image.Source = bitmap;
         image.Width = canvas.Width = bitmap.PixelWidth; image.Height = canvas.Height = bitmap.PixelHeight;
         viewport.SetImageSize(bitmap.PixelWidth, bitmap.PixelHeight);
-        texts.Clear(); texts.AddRange(history.Current.Texts); selectedText = editingText = null;
-        shapes.Clear(); shapes.AddRange(history.Current.Shapes); selectedShape = null; RebuildShapeViews();
-        RebuildTextViews();
+        texts.Clear(); texts.AddRange(history.Current.Texts);
+        shapes.Clear(); shapes.AddRange(history.Current.Shapes);
+        editingText = null;
+        if (!texts.Any(t => t.Id == selectedText)) selectedText = null;
+        if (!shapes.Any(s => s.Id == selectedShape)) selectedShape = null;
+        RebuildShapeViews(); RebuildTextViews();
         dimensions.Text = $"{bitmap.PixelWidth} × {bitmap.PixelHeight} px";
         undoButton.IsEnabled = history.CanUndo; redoButton.IsEnabled = history.CanRedo;
     }
@@ -99,13 +119,14 @@ public sealed partial class EditorWindow : Window
     }
     internal void Undo()
     {
+        if (draggingWidth) return;
         if (Drawing) { CancelStroke(); return; }
         CommitText();
         if (history.Undo()) { Restore(); status.Text = "已撤销"; }
     }
     internal void Redo()
     {
-        if (Drawing) return;
+        if (Drawing || draggingWidth) return;
         CommitText();
         if (history.Redo()) { Restore(); status.Text = "已重做"; }
     }
@@ -228,7 +249,9 @@ public sealed partial class EditorWindow : Window
     void OnKey(object sender, KeyEventArgs e)
     {
         if(AnnotationTextEditor.HasComposition(e.OriginalSource as DependencyObject))return;
-        if(e.Key==Key.S&&Keyboard.Modifiers==ModifierKeys.Control){Save();e.Handled=true;return;}
+        if (EditorSave.IsShortcut(e)) {
+            StartSave(Keyboard.Modifiers.HasFlag(ModifierKeys.Shift)); e.Handled = true; return;
+        }
         if(AnnotationControls.IsRangeInput(e.OriginalSource as DependencyObject)){
             var modifiers=Keyboard.Modifiers;
             if(e.Key==Key.Z&&modifiers==ModifierKeys.Control){Undo();e.Handled=true;}
@@ -238,8 +261,7 @@ public sealed partial class EditorWindow : Window
         if(AnnotationControls.IsAttributeInput(e.OriginalSource as DependencyObject))return;
         if (e.OriginalSource is ComboBox || e.OriginalSource is System.Windows.Controls.Primitives.ToggleButton and not RadioButton) return;
         if (e.OriginalSource is TextBox) {
-            if (e.Key == Key.S && Keyboard.Modifiers == ModifierKeys.Control) { Save(); e.Handled = true; }
-            else if (e.Key == Key.Escape && selectedText != null) { CommitText(); editingText = null; RebuildTextViews(); UpdateSelectionView(); viewport.Focus(); e.Handled = true; }
+            if (e.Key == Key.Escape && selectedText != null) { CommitText(); editingText = null; RebuildTextViews(); UpdateSelectionView(); viewport.Focus(); e.Handled = true; }
             return;
         }
         if (e.Key is Key.LeftShift or Key.RightShift && UpdateShapeConstraint(true)) { e.Handled = true; return; }
@@ -247,7 +269,6 @@ public sealed partial class EditorWindow : Window
         var mods = Keyboard.Modifiers;
         if (e.Key == Key.Z && mods == ModifierKeys.Control) Undo();
         else if (e.Key == Key.Y && mods == ModifierKeys.Control || e.Key == Key.Z && mods == (ModifierKeys.Control | ModifierKeys.Shift)) Redo();
-        else if (e.Key == Key.S && mods == ModifierKeys.Control) Save();
         else if (e.Key == Key.Escape) { if (Drawing) CancelStroke(); else if (HasSelection) ClearSelection(); else Close(); }
         else if (e.Key == Key.Delete && HasSelection && !Drawing) DeleteSelection();
         else if (e.Key == Key.Space && mods == ModifierKeys.None) viewport.SpaceHeld = true;
@@ -272,19 +293,35 @@ public sealed partial class EditorWindow : Window
         else return;
         e.Handled = true;
     }
-    async void Save()
+    void Save() => StartSave(false);
+    void StartSave(bool saveCopy)
     {
         if (saving) return;
         CancelStroke(); CommitText();
-        if (!history.IsDirty) { Close(); return; }
+        if (!saveCopy && !IsDirty) { Close(); return; }
+        var currentStamp = FileVersionStamp.Capture(photo.Path);
+        var decision = saveCopy || needsSeparateEdit ? SaveTargetDecision.SaveCopy
+            : EditorSave.ChooseTarget(this, photo, sourceStamp != null && currentStamp != sourceStamp, ConfirmSaveTarget);
+        if (decision == SaveTargetDecision.Cancel) return;
         saving = true; IsEnabled = false;
+        PendingSaveTask = SaveAsync(decision == SaveTargetDecision.SaveCopy, currentStamp);
+    }
+    async Task SaveAsync(bool copy, FileVersionStamp? currentStamp)
+    {
+        // Let the original Closing event return before a successful save closes the window.
+        await Dispatcher.Yield(DispatcherPriority.Normal);
         try {
             var bitmap = Flatten();
-            if (MediaTools.NeedsSeparateEdit(photo.Path)) {
-                var target = FileRules.UniquePath(Settings.Inbox, System.IO.Path.GetFileNameWithoutExtension(photo.Path) + " edited.png"); MediaTools.SavePng(bitmap, target); await app.Store.Add(target);
-            } else { MediaTools.SavePng(bitmap, photo.Path); await app.Store.Reload(photo); }
+            if (copy) {
+                var target = FileRules.UniquePath(Settings.Inbox, System.IO.Path.GetFileNameWithoutExtension(photo.Path) + " edited.png");
+                MediaTools.SavePng(bitmap, target, overwrite: false);
+                await app.Store.Add(target);
+            } else {
+                MediaTools.SavePng(bitmap, photo.Path, overwrite: currentStamp != null, expected: currentStamp);
+                await app.Store.Reload(photo);
+            }
             history.MarkSaved(); saving = false; Close();
-        } catch (Exception e) { MessageBox.Show(this, "保存失败，原图已保留。\n" + e.Message, "晾图"); }
-        finally { saving = false; IsEnabled = true; }
+        } catch (Exception e) { MessageBox.Show(this, "保存失败。\n" + e.Message, "晾图"); }
+        finally { saving = false; IsEnabled = true; PendingSaveTask = null; }
     }
 }

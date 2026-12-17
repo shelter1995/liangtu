@@ -49,14 +49,66 @@ internal static class ThemeChecks
                 });
                 Check("palette brushes stay bound and recolor existing controls", () => {
                     Theme.Select("sky"); var brush = (SolidColorBrush)Theme.Ink; var before = brush.Color;
-                    Theme.Select("night"); if (brush.IsFrozen || brush.Color == before || !ReferenceEquals(brush, Theme.Ink)) throw new Exception("Live brush did not update");
+                    Theme.Select("night");
+                    var expected = SystemParameters.HighContrast ? SystemColors.WindowTextColor : ThemeProfiles.Night.Color("Ink");
+                    if (brush.IsFrozen || brush.Color != expected || (!SystemParameters.HighContrast && brush.Color == before) || !ReferenceEquals(brush, Theme.Ink))
+                        throw new Exception("Live brush did not update");
                 });
-                Check("theme body and secondary text meet4.5to1contrast on window and control surfaces", () => {
+                Check("body, secondary, selection and error text meet 4.5:1 contrast in every theme", () => {
                     double L(Color c) { double V(byte b) { var v = b / 255d; return v <= .04045 ? v / 12.92 : Math.Pow((v + .055) / 1.055, 2.4); } return .2126 * V(c.R) + .7152 * V(c.G) + .0722 * V(c.B); }
-                    foreach (var p in ThemeProfiles.All) foreach (var ink in new[] { "Ink", "Muted" }) foreach (var face in new[] { "WindowSurface", "ControlSurface" }) {
+                    void Contrast(ThemeProfile p, string ink, string face) {
                         var a = L(p.Color(ink)); var b = L(p.Color(face)); var contrast = (Math.Max(a, b) + .05) / (Math.Min(a, b) + .05);
-                        if (contrast < 4.5) throw new Exception(p.Name + " " + ink + " contrast=" + contrast);
+                        if (contrast < 4.5) throw new Exception($"{p.Name} {ink} on {face} contrast={contrast}");
                     }
+                    foreach (var p in ThemeProfiles.All) {
+                        foreach (var ink in new[] { "Ink", "Muted", "DangerInk" })
+                            foreach (var face in new[] { "WindowSurface", "ControlSurface" }) Contrast(p, ink, face);
+                        Contrast(p, "SelectionInk", "Selection");
+                        Contrast(p, "SelectionMuted", "Selection");
+                    }
+                });
+                Check("theme picker follows external selections and stops listening on close", () => {
+                    Theme.Select("sky");
+                    var picker = new ThemeWindow(app);
+                    var label = (TextBlock)typeof(ThemeWindow).GetField("selected", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(picker)!;
+                    void Expect(ThemeProfile current) {
+                        if (!label.Text.StartsWith("当前：" + current.Name + "。")) throw new Exception("Stale picker label: " + label.Text);
+                        foreach (var (profile, button) in ThemeProfiles.All.Zip(picker.ThemeButtons)) {
+                            var face = (Border)button.Content;
+                            var active = profile == current;
+                            if (face.BorderThickness != new Thickness(active ? 2 : 1) || face.BorderBrush != (active ? Theme.Accent : Theme.Outline))
+                                throw new Exception("Stale selection border: " + profile.Id);
+                        }
+                    }
+                    try {
+                        foreach (var id in new[] { "night", "sky", "system", "paper" }) {
+                            Theme.Select(id);
+                            Expect(Theme.Current);
+                            foreach (var key in new[] { "SelectionInk", "SelectionMuted", "DangerInk" }) {
+                                var expected = SystemParameters.HighContrast
+                                    ? (key == "DangerInk" ? SystemColors.WindowTextColor : SystemColors.HighlightTextColor)
+                                    : Theme.Current.Color(key);
+                                if (picker.Resources[key] is not SolidColorBrush brush || brush.Color != expected || brush != Theme.Token(key))
+                                    throw new Exception("Stale semantic resource: " + key);
+                            }
+                        }
+                    } finally { picker.Close(); }
+                    Theme.Select("night");
+                    Expect(ThemeProfiles.Paper);
+                });
+                Check("non-canvas glass registrations prune collected borders", () => {
+                    Theme.Select("paper");
+                    var entries = (List<WeakReference<GlassBorder>>)typeof(GlassBorder).GetField("instances", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!.GetValue(null)!;
+                    var initial = entries.Count;
+                    for (int batch = 0; batch < 4; batch++) {
+                        for (int i = 0; i < 96; i++) _ = new GlassBorder();
+                        GC.Collect();
+                        GC.WaitForPendingFinalizers();
+                        GC.Collect();
+                    }
+                    var live = Enumerable.Range(0, 32).Select(_ => new GlassBorder()).ToArray();
+                    if (entries.Count > initial + live.Length + 1 || live.Any(border => !entries.Any(e => e.TryGetTarget(out var target) && target == border)))
+                        throw new Exception($"Glass registrations grew from {initial} to {entries.Count} or lost live borders");
                 });
                 Check("theme selection persists without replacing user media", () => {
                     foreach(var p in ThemeProfiles.All) { app.SetTheme(p.Id); var saved = Settings.Load(); if (saved.ThemeId != p.Id || !File.Exists(path)) throw new Exception("Theme persistence: "+p.Id); }
@@ -155,6 +207,48 @@ internal static class ThemeChecks
                         basket.MediaList.SelectAll(); var count=basket.MediaList.SelectedItems.Count;
                         foreach(var p in ThemeProfiles.All) { app.SetTheme(p.Id); CaptureWindow(basket,1000,640); if(basket.MediaList.SelectedItems.Count!=count) throw new Exception("Selection lost: "+p.Id); }
                         basket.SearchBox.Text="版本计划"; if(basket.MediaList.Items.Count!=1) throw new Exception("Gallery filename filter failed");
+                    } finally { basket.Close(); }
+                });
+                Check("basket row and tile selection colors and compact preview survive theme changes", () => {
+                    static IEnumerable<T> Descendants<T>(DependencyObject root) where T : DependencyObject {
+                        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++) {
+                            var child = VisualTreeHelper.GetChild(root, i);
+                            if (child is T match) yield return match;
+                            foreach (var nested in Descendants<T>(child)) yield return nested;
+                        }
+                    }
+                    Theme.Select("night");
+                    var basket = new BasketWindow(app);
+                    try {
+                        var list = basket.MediaList;
+                        list.SelectedIndex = 0;
+                        foreach (var id in new[] { "night", "color-play", "linen", "paper" }) {
+                            Theme.Select(id);
+                            CaptureWindow(basket, 640, 440);
+                            var item = (ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(0);
+                            var labels = Descendants<TextBlock>(item).ToArray();
+                            if (!item.IsSelected || item.Foreground != Theme.Token("SelectionInk") || labels.Length != 2 ||
+                                labels[0].Foreground != Theme.Token("SelectionInk") || labels[1].Foreground != Theme.Token("SelectionMuted"))
+                                throw new Exception("Stale selected title or state: " + id);
+                            list.UnselectAll();
+                            list.Dispatcher.Invoke(() => { }, DispatcherPriority.Render);
+                            if (item.IsSelected || labels[1].Foreground is not SolidColorBrush state || state.Color != Theme.Token("Muted").Color)
+                                throw new Exception($"State stayed highlighted: {id}, selected={item.IsSelected}, foreground={labels[1].Foreground}");
+                            list.SelectedIndex = 0;
+                            if (id != "color-play") continue;
+                            var root = (FrameworkElement)basket.Content;
+                            var details = Descendants<TextBlock>(root).Single(t => t.Text.Contains(".png\n"));
+                            var preview = ((Grid)details.Parent).Children.OfType<Image>().Single();
+                            details.Text = new string('长', 100) + ".png\n900 × 560 px";
+                            // Also allow for the native title bar and resize borders.
+                            var compact = CaptureWindow(basket, 624, 400);
+                            MediaTools.SavePng(compact, Path.Combine(Settings.Root, "color-play-basket-compact.png"));
+                            double Top(FrameworkElement element) => element.TranslatePoint(new Point(), root).Y;
+                            var copy = Descendants<Button>(root).Single(b => Equals(b.Content, "复制"));
+                            if (preview.ActualHeight < 110 || details.ActualHeight > 38 || details.TextTrimming != TextTrimming.CharacterEllipsis ||
+                                Top(preview) + preview.ActualHeight > Top(details) + 1 || Top(details) + details.ActualHeight > Top(copy) + 1)
+                                throw new Exception($"Compact layout overlaps: preview={preview.ActualHeight}, details={details.ActualHeight}");
+                        }
                     } finally { basket.Close(); }
                 });
                 foreach (var profile in ThemeProfiles.All) {

@@ -59,6 +59,22 @@ internal static class CaptureLifecycleChecks
                 var first = app.PublishCapture(bitmap, origin, Save); var second = app.PublishCapture(bitmap, origin, Save);
                 Test("pending screenshot filenames are reserved before either PNG exists", () => Assert(paths.Count == 2 && paths.Distinct(StringComparer.OrdinalIgnoreCase).Count() == 2 && app.PendingCaptureCount == 2, "Concurrent capture paths collided"));
                 gate.SetResult(true); await Task.WhenAll(first, second);
+                var permanentReports = 0; var permanentAttempts = 0; var pendingAtReport = -1;
+                var oversized = new PermanentCaptureException("Simulated screenshot over 64 MiB");
+                var permanent = new CapturePublications(error => {
+                    if (error == oversized) permanentReports++;
+                    pendingAtReport = app.PendingCaptureCount;
+                });
+                typeof(App).GetField("capturePublications", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.SetValue(app, permanent);
+                var beforeOversized = store.Collection.Count;
+                var published = await app.PublishCapture(bitmap, origin, (_, _) => { permanentAttempts++; throw oversized; });
+                Test("oversized capture is released before reporting its permanent failure", () => {
+                    Assert(!published && store.Collection.Count == beforeOversized, "Oversized capture was published");
+                    Assert(permanentReports == 1 && pendingAtReport == 0 && permanent.Count == 0, "Permanent failure retained during or after reporting");
+                });
+                var exitReady = await permanent.Settle(); var updateReady = await permanent.Settle();
+                Test("permanent failure never retries or blocks later exit and update drains", () =>
+                    Assert(exitReady && updateReady && permanentAttempts == 1 && permanentReports == 1 && permanent.Count == 0, "Permanent failure blocked or repeated"));
                 var reports = 0; var attempts = 0;
                 var failures = new CapturePublications(_ => reports++);
                 var failGate = Barrier();

@@ -31,6 +31,33 @@ public sealed partial class App
         }
         catch (Exception e) { ReportBackgroundError("无法打开贴图：" + e.Message); }
     }
+    internal async Task ReturnToLineRange(Photo[] selected)
+    {
+        if (selected.Length == 1) { ReturnToLine(selected[0]); return; }
+        if (WorkBlocked) return;
+        var photos = selected.Where(p => !Store.Items.Contains(p) && Store.Collection.Contains(p)
+            && File.Exists(p.Path) && (!pins.TryGetValue(p.Path, out var pin) || !pin.Returning)).ToArray();
+        if (photos.Length == 0) return;
+
+        // A multi-selection has one basket origin. Keep manual intent through
+        // the final Changed/Added callbacks, including capacity eviction.
+        var reveal = !Settings.GameDoNotDisturb && !TestMode;
+        if (reveal) Line.Reveal(true, 1.8);
+        var intents = reveal ? photos.Where(manualMounts.Add).ToArray() : Array.Empty<Photo>();
+        Task thumbnails;
+        try
+        {
+            foreach (var p in photos)
+                if (pins.TryGetValue(p.Path, out var pin)) pin.CloseWithoutReturn();
+            thumbnails = Store.MountRange(photos, reveal ? Line.BasketScreenBounds() : null);
+        }
+        finally { manualMounts.ExceptWith(intents); }
+        if (reveal) Line.Reveal(true, 1.8);
+        if (!thumbnails.IsCompletedSuccessfully) {
+            await thumbnails;
+            if (!WorkBlocked) Line.Refresh();
+        }
+    }
     public void ReturnToLine(Photo photo, Rect? from = null)
     {
         PinnedImageWindow? heldSource=null;
@@ -82,9 +109,10 @@ public sealed partial class App
         var anchor = owner ?? Line;
         var screen = anchor is LineWindow shelf ? shelf.Screen : anchor?.IsVisible == true
             ? System.Windows.Forms.Screen.FromHandle(new System.Windows.Interop.WindowInteropHelper(anchor).Handle) : Line.Screen;
+        using var batch = new Store.Batch(Store);
         return DeleteOperation.Execute(Settings, selected,
             text => SilentConfirmation.Decide(text, anchor, screen),
-            photo => Store.Trash(photo, emitCue: false), () => SaveSettings(), () => PlaySound(OperationCue.TakeDown));
+            batch.Trash, () => SaveSettings(), () => PlaySound(OperationCue.TakeDown));
     }
     public void SaveCopy(Photo photo, Window? owner = null)
     {

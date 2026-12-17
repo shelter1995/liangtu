@@ -32,9 +32,9 @@ public static class Theme
             foreach (var name in new[] { "WindowSurface", "CanvasSurface", "Surface", "FrameFill" }) values.Values[name] = SystemColors.WindowColor;
             values.Values["ControlSurface"] = SystemColors.ControlColor;
             values.Values["ActionFill"] = SystemColors.ControlColor; values.Values["OnAccent"] = SystemColors.HighlightTextColor;
-            foreach (var name in new[] { "Ink", "Muted", "Outline", "ActionInk" }) values.Values[name] = SystemColors.WindowTextColor;
+            foreach (var name in new[] { "Ink", "Muted", "Outline", "ActionInk", "DangerInk" }) values.Values[name] = SystemColors.WindowTextColor;
             values.Values["Accent"] = values.Values["Selection"] = values.Values["Hover"] = SystemColors.HighlightColor;
-            values.Values["SelectionInk"] = SystemColors.HighlightTextColor;
+            values.Values["SelectionInk"] = values.Values["SelectionMuted"] = SystemColors.HighlightTextColor;
         }
         values.Notify();
         foreach (var brush in brushes.Values) System.Windows.Data.BindingOperations.GetBindingExpression(brush, SolidColorBrush.ColorProperty)?.UpdateTarget();

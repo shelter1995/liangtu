@@ -15,6 +15,32 @@ public sealed partial class EditorWindow
     internal IReadOnlyList<ShapeAnnotation> Shapes => shapes;
     internal Guid? SelectedShape => selectedShape;
     bool HasSelection => selectedShape != null || selectedText != null;
+    bool ShowTextProperties => selectedText != null || selectedShape == null && tool == "文字";
+
+    // Highlighter strokes are stored as translucent polylines, with unmodified ink.
+    static int StrokeMultiplier(ShapeAnnotation shape) => shape.Round && shape.Opacity == .35 ? 6 : 1;
+    void ReadSelectionStyle()
+    {
+        if (selectedShape is Guid id && shapes.FirstOrDefault(s => s.Id == id) is { } shape) {
+            color = shape.Color;
+            brushWidth = shape.Width / StrokeMultiplier(shape);
+        } else if (texts.FirstOrDefault(t => t.Id == selectedText) is { } text) ReadTextStyle(text);
+    }
+    void ApplyShapeStyle()
+    {
+        if (selectedShape is not Guid id) return;
+        int index = shapes.FindIndex(s => s.Id == id);
+        if (index < 0) return;
+        var shape = shapes[index];
+        var updated = shape with { Color = color, Width = brushWidth * StrokeMultiplier(shape) };
+        if (shape == updated) return;
+        shapes[index] = updated;
+        var view = (System.Windows.Shapes.Path)shapeLayer.Children[index];
+        view.Stroke = new SolidColorBrush(updated.Color);
+        view.StrokeThickness = updated.Width;
+        UpdateSelectionView();
+        if (!draggingWidth) CommitObjects();
+    }
 
     void RebuildShapeViews()
     {
@@ -43,7 +69,6 @@ public sealed partial class EditorWindow
         if (selectedText == null) foreach (var shape in shapes.AsEnumerable().Reverse())
             if (shape.Hit(point, 5 / viewport.Zoom)) { selectedShape = shape.Id; break; }
         if (!HasSelection && previousShape != null && previousBounds.Contains(point)) selectedShape = previousShape;
-        if (texts.FirstOrDefault(t => t.Id == selectedText) is TextAnnotation selected) ReadTextStyle(selected);
         RebuildTextViews(); UpdateSelectionView();
         status.Text = !ObjectTransformsAvailable ? tool == "裁剪" ? "裁剪工具保持启用 · 拖动选择保留区域 · 右键操作选中标注" : "橡皮擦保持启用 · 擦除标注，保留原图 · 右键操作选中标注"
             : HasSelection ? "拖动移动 · 角点缩放 · 圆点旋转 · Shift 约束 · 双击文字编辑 · Alt 穿过标注绘制" : "空白处绘制 · 直接点击标注调整 · Alt 穿过标注绘制";
@@ -102,14 +127,30 @@ public sealed partial class EditorWindow
     }
     void InstallObjectMenu()
     {
+        foreach (var layer in new[] { canvas, selectionLayer })
+        {
+            layer.PreviewMouseRightButtonDown += (_, e) => {
+                if (Drawing) CancelStroke();
+                SelectAt(e.GetPosition(canvas));
+                e.Handled = true;
+            };
+            layer.MouseRightButtonUp += (_, e) => {
+                e.Handled = true;
+                NativeMenu.Show(CreateObjectMenu(), this);
+            };
+        }
+    }
+    internal ContextMenu CreateObjectMenu()
+    {
         var menu = new ContextMenu();
         MenuItem Item(string title, string shortcut, Action action) { var item = new MenuItem { Header = title, InputGestureText = shortcut }; item.Click += (_, _) => action(); menu.Items.Add(item); return item; }
         var copy = Item("复制标注", "Ctrl+C", CopySelection); var paste = Item("粘贴标注", "Ctrl+V", PasteSelection);
         var duplicate = Item("重复标注", "Ctrl+D", DuplicateSelection); var delete = Item("删除标注", "Delete", DeleteSelection);
         var edit = Item("编辑文字", "双击", () => { if (selectedText is Guid textId) SelectText(textId); });
-        canvas.ContextMenu = selectionLayer.ContextMenu = menu;
-        canvas.PreviewMouseRightButtonDown += (_, e) => { if (Drawing) CancelStroke(); SelectAt(e.GetPosition(canvas)); };
-        menu.Opened += (_, _) => { copy.IsEnabled = duplicate.IsEnabled = delete.IsEnabled = HasSelection; paste.IsEnabled = copiedShape != null || copiedText != null; edit.IsEnabled = selectedText != null; };
+        copy.IsEnabled = duplicate.IsEnabled = delete.IsEnabled = HasSelection;
+        paste.IsEnabled = copiedShape != null || copiedText != null;
+        edit.IsEnabled = selectedText != null;
+        return menu;
     }
     void ClearSelection()
     {

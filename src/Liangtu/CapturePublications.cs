@@ -1,7 +1,9 @@
 namespace Liangtu;
 
+internal sealed class PermanentCaptureException(string message) : IOException(message);
+
 // Dispatcher-owned: a completed selection stays owned until both its durable
-// file and collection entry have been published. Failed jobs retain their image
+// file and collection entry have been published. Transient failures retain their image
 // closure for one retry on the next explicit exit/update attempt.
 internal sealed class CapturePublications
 {
@@ -28,6 +30,8 @@ internal sealed class CapturePublications
         var success = false;
         try { await job.Publish(); success = true; jobs.Remove(job); }
         catch (Exception error) {
+            // Reporting may reenter Settle. Release a permanent failure first.
+            if (error is PermanentCaptureException) jobs.Remove(job);
             try { report(error); }
             catch (Exception reportingError) { Settings.Log("Capture error reporting: " + reportingError.Message); }
         }

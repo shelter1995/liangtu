@@ -6,6 +6,8 @@ public sealed partial class EditorWindow
     readonly Border currentColor = new() { Width = 20, Height = 20, CornerRadius = new CornerRadius(10), BorderThickness = new Thickness(1), BorderBrush = Theme.Outline };
     readonly List<(Color color, RadioButton button)> swatches = new();
     StackPanel? brushProperties;
+    Slider widthSlider = null!;
+    bool draggingWidth;
     internal Dock NativeToolDock { get; private set; } = Dock.Top;
     internal bool NativeToolLabelsVisible { get; private set; }
     internal void SelectTool(string value)
@@ -44,7 +46,7 @@ public sealed partial class EditorWindow
         LabelTool(undoButton,"撤销",true); LabelTool(redoButton,"重做",true);
         var rotate=IconButton("顺时针旋转 90°", "M19,9 A8,8 0 1 0 20,15 M19,3 L19,9 L13,9", Rotate); tools.Children.Add(rotate); LabelTool(rotate,"旋转",true);
         var divider2=Divider(); tools.Children.Add(divider2);
-        var save = IconButton("保存标注 · Ctrl + S", "@save", Save); tools.Children.Add(save);
+        var save = IconButton(EditorSave.Hint, "@save", Save); tools.Children.Add(save);
         LabelTool(save,"保存",true);
         var toolScroll=new ScrollViewer { Content=tools, HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled, VerticalScrollBarVisibility=ScrollBarVisibility.Disabled, Focusable=false };
         var toolBar = Theme.Panel(toolScroll, "ToolbarMargin");
@@ -59,7 +61,21 @@ public sealed partial class EditorWindow
             var button = AnnotationControls.Swatch(hex,"Colors",value==color); button.Checked += (_, _) => SetColor(value); swatches.Add((value, button)); properties.Children.Add(button);
         }
         properties.Children.Add(Divider());
-        brushProperties = AnnotationControls.Stroke(brushWidth,value=>brushWidth=value,out _);
+        brushProperties = AnnotationControls.Stroke(brushWidth, value => {
+            if (updatingTextProperties) return;
+            brushWidth = value;
+            ApplyShapeStyle();
+        }, out widthSlider);
+        double widthBeforeDrag = brushWidth;
+        widthSlider.AddHandler(Thumb.DragStartedEvent, new DragStartedEventHandler((_, _) => {
+            widthBeforeDrag = brushWidth;
+            draggingWidth = true;
+        }), true);
+        widthSlider.AddHandler(Thumb.DragCompletedEvent, new DragCompletedEventHandler((_, e) => {
+            if (e.Canceled) widthSlider.Value = widthBeforeDrag;
+            draggingWidth = false;
+            if (selectedShape != null) CommitObjects();
+        }), true);
         properties.Children.Add(brushProperties); properties.Children.Add(BuildTextProperties());
         var propertyBar = Theme.Panel(properties, "PropertyMargin");
         DockPanel.SetDock(propertyBar, Dock.Top); root.Children.Add(propertyBar);
@@ -121,9 +137,11 @@ public sealed partial class EditorWindow
     }
     void SetColor(Color value)
     {
-        color = value; currentColor.Background = new SolidColorBrush(value); currentColor.ToolTip = value.ToString();
-        if (!updatingTextProperties && (tool == "文字" || selectedText != null)) { ChangeTextStyle(textFont, textSize, value, textBold, textItalic); return; }
-        foreach (var swatch in swatches) swatch.button.IsChecked = swatch.color == value;
+        if (updatingTextProperties) return;
+        if (ShowTextProperties) { ChangeTextStyle(textFont, textSize, value, textBold, textItalic); return; }
+        color = value;
+        ApplyShapeStyle();
+        SyncTextProperties();
         app.Settings.AnnotationColor = $"#{value.R:X2}{value.G:X2}{value.B:X2}";
         try { app.Settings.Save(); } catch (Exception e) { Settings.Log("Annotation colors " + e.Message); }
     }

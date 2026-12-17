@@ -16,6 +16,7 @@ internal static class UpdateChecks
     public static async Task<int> Main()
     {
         try {
+            CheckWindowAndShortcuts();
             Assert(UpdateVersion.Parse("0.9.0").CompareTo(UpdateVersion.Parse("0.8.2")) > 0, "upgrade ordering");
             Assert(UpdateVersion.Parse("1.0.0-beta.10").CompareTo(UpdateVersion.Parse("1.0.0-beta.2")) > 0, "numeric prerelease ordering");
             Assert(UpdateVersion.Parse("1.0.0").CompareTo(UpdateVersion.Parse("1.0.0-rc.1")) > 0, "stable ordering");
@@ -59,6 +60,55 @@ internal static class UpdateChecks
             if(realSource!=null)CheckRealPayload(realSource[15..],root);
             return 0;
         } catch(Exception ex) { Console.Error.WriteLine("FAIL " + ex); return 1; }
+    }
+    static void CheckWindowAndShortcuts()
+    {
+        Exception? error = null;
+        var thread = new Thread(() => {
+            try {
+                bool include = true;
+                var window = new UpdateWindow(_ => Task.FromResult(false), true, value => include = value);
+                string work = "";
+                Task<StagedPackage> Stage(string folder, CancellationToken token)
+                {
+                    work = folder;
+                    var stage = Directory.CreateDirectory(Path.Combine(folder, "stage")).FullName;
+                    File.WriteAllText(Path.Combine(stage, "Liangtu.exe"), "fixture");
+                    return Task.FromResult(new StagedPackage(stage, UpdateVersion.Parse("9.0.0-beta.1"), "portable", null));
+                }
+                try {
+                    window.PrepareAsync(Stage, online:true).GetAwaiter().GetResult();
+                    Assert(window.HasPrepared && window.CanApply && Directory.Exists(work), "missing staged update");
+                    window.SetPrereleaseForTest(false);
+                    Assert(!include && !window.HasPrepared && !window.CanApply && !Directory.Exists(work), "stale channel update retained");
+                    Console.WriteLine("PASS channel change invalidates prepared update and removes staging");
+                    window.PrepareAsync(Stage, online:false).GetAwaiter().GetResult();
+                    var imported = work;
+                    window.PrepareAsync((folder, _) => { work = folder; throw new IOException("fixture"); }, online:true).GetAwaiter().GetResult();
+                    Assert(!Directory.Exists(imported) && !Directory.Exists(work) && !window.CanApply, "failed replacement leaked staging");
+                    window.PrepareAsync((folder, _) => { work = folder; throw new OperationCanceledException(); }, online:false).GetAwaiter().GetResult();
+                    Assert(!Directory.Exists(work) && !window.HasPrepared, "cancelled import leaked staging");
+                    window.PrepareAsync(Stage, online:false).GetAwaiter().GetResult();
+                    Assert(window.CanApply && Directory.Exists(work), "local import not prepared");
+                }
+                finally { window.Close(); }
+                Assert(!Directory.Exists(work), "closed window retained staging");
+                Console.WriteLine("PASS staging cleanup on replacement, failure, cancellation and close");
+                foreach (var (key, label) in new[] {
+                    (Key.D5,"5"), (Key.NumPad9,"Num9"), (Key.T,"T"), (Key.S,"S"),
+                    (Key.OemMinus,"-"), (Key.OemPlus,"="), (Key.OemComma,","), (Key.OemPeriod,"."),
+                    (Key.OemQuestion,"/"), (Key.Oem3,"`"), (Key.OemOpenBrackets,"["), (Key.Oem6,"]"),
+                    (Key.Oem5,"\\"), (Key.Oem1,";"), (Key.OemQuotes,"'")
+                })
+                    Assert(App.ShortcutLabel(3,(uint)KeyInterop.VirtualKeyFromKey(key)) == "Ctrl + Alt + " + label, "shortcut " + key);
+                Console.WriteLine("PASS readable shortcut labels");
+            }
+            catch (Exception ex) { error = ex; }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+        if (error != null) throw new Exception("STA checks failed", error);
     }
     static void CheckRealPayload(string source,string root)
     {

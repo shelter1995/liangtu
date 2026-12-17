@@ -5,6 +5,7 @@ namespace Liangtu;
 public sealed partial class App : Application
 {
     public Settings Settings { get; private set; } = null!;
+    internal event Action? SettingsChanged;
     public Store Store { get; private set; } = null!;
     public LineWindow Line { get; private set; } = null!;
     FolderWatch? watcher; System.Windows.Forms.NotifyIcon? tray; ActivationGate? activation; DispatcherTimer? prune;
@@ -20,10 +21,15 @@ public sealed partial class App : Application
     int trayIconState = -1;
     readonly OperationSounds sounds = new();
     int captureGeneration;
+    CaptureWindow? activeCapture;
+    bool capturePending;
+    internal Func<Action<BitmapSource, Rect>, CaptureWindow> CreateCaptureWindow { get; set; } = done => new CaptureWindow(done);
     bool exiting;
     bool updateHandoff;
+    Window? welcome;
     CapturePublications? capturePublications;
-    CapturePublications Captures => capturePublications ??= new CapturePublications(error => ReportBackgroundError("截图保存或入库未完成，任务已保留。请检查保存位置或磁盘空间；退出或更新时会重试。\n" + error.Message));
+    CapturePublications Captures => capturePublications ??= new CapturePublications(error => ReportBackgroundError(
+        error is PermanentCaptureException ? error.Message : "截图保存或入库未完成，任务已保留。请检查保存位置或磁盘空间；退出或更新时会重试。\n" + error.Message));
     internal int PendingCaptureCount => capturePublications?.Count ?? 0;
     internal bool WorkBlocked => exiting || updateHandoff;
     async void ExitAfterCopy() => await ExitAfterPendingWork(Shutdown);
@@ -31,6 +37,7 @@ public sealed partial class App : Application
     {
         if (WorkBlocked) return false;
         exiting = true; ++captureGeneration; Line.Retract();
+        if (!await CloseEditorsBeforeShutdown()) { exiting = false; return false; }
         if (!await Captures.Settle()) {
             exiting = false;
             Notify("截图尚未保存", "已暂缓退出，截图仍保留在内存中。请检查保存位置或磁盘空间后重试。", System.Windows.Forms.ToolTipIcon.Warning);
@@ -107,11 +114,7 @@ public sealed partial class App : Application
         prune.Tick += (_, _) => Store.Prune();
         prune.Start();
         if (!Settings.Welcomed && !Settings.GameDoNotDisturb)
-        {
-            Settings.Welcomed = true;
-            Settings.Save();
             ShowWelcome();
-        }
         if (args.Contains("--show"))
             Line.ShowFromPointer();
         else if (Store.Items.Count > 0)
@@ -123,9 +126,13 @@ public sealed partial class App : Application
     {
         Microsoft.Win32.SystemEvents.UserPreferenceChanged += TrayThemeChanged;
         tray = new System.Windows.Forms.NotifyIcon { Icon = MakeIcon(), Visible = true, Text = "晾图" };
-        tray.MouseClick += (_, e) => Dispatcher.Invoke(() => { if (e.Button == System.Windows.Forms.MouseButtons.Left) Line.Toggle(); else OpenTrayMenu(); });
-        tray.DoubleClick += (_, _) => Dispatcher.Invoke(Line.Toggle);
+        tray.MouseClick += (_, e) => Dispatcher.Invoke(() => HandleTrayMouseClick(e.Button));
         UpdateTray();
+    }
+    internal void HandleTrayMouseClick(System.Windows.Forms.MouseButtons button)
+    {
+        if (button == System.Windows.Forms.MouseButtons.Left) Line.Toggle();
+        else if (button == System.Windows.Forms.MouseButtons.Right) OpenTrayMenu();
     }
     static System.Drawing.Icon MakeIcon(bool filled = false, bool active = true)
     {
@@ -156,6 +163,7 @@ public sealed partial class App : Application
             watcher?.Restart();
         Line.Refresh();
         UpdateTray();
+        SettingsChanged?.Invoke();
     }
     public bool RegisterShortcut(bool capture = false)
     {
@@ -170,18 +178,26 @@ public sealed partial class App : Application
         return registered;
     }
     public void Open(Photo p) { if (!WorkBlocked) Theme.Shell(p.Path); }
-    public void Preview(Photo p)
+    public void Preview(Photo p, IReadOnlyList<Photo>? sequence = null)
     {
         if (WorkBlocked) return;
         var screen = Line.Screen;
         Line.Retract();
-        WindowPresenter.Show(new PreviewWindow(this, p), screen);
+        WindowPresenter.Show(new PreviewWindow(this, p, sequence), screen);
     }
     public void Edit(Photo p)
     {
         if (WorkBlocked) return;
-        var screen = Line.Screen;
+        var full = Path.GetFullPath(p.Path);
         Line.Retract();
+        foreach (Window window in Windows) {
+            var path = window switch { EditorWindow editor => editor.PhotoPath, TrimWindow trim => trim.PhotoPath, _ => null };
+            if (!string.Equals(path, full, StringComparison.OrdinalIgnoreCase)) continue;
+            if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
+            window.Activate();
+            return;
+        }
+        var screen = Line.Screen;
         if (p.Video)
             WindowPresenter.Show(new TrimWindow(this, p), screen);
         else
@@ -194,16 +210,38 @@ public sealed partial class App : Application
     }
     public void Capture()
     {
-        if (WorkBlocked || !PresentationPolicy.CanCapture(Settings) || Line.Busy)
-            return;
-        Line.Retract();
+        if (WorkBlocked || !PresentationPolicy.CanCapture(Settings)) return;
+        if (activeCapture != null) { activeCapture.Activate(); return; }
+        if (capturePending) return;
+        capturePending = true;
         _ = CaptureLater(++captureGeneration);
     }
+    [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+    static extern int DwmFlush();
     async Task CaptureLater(int generation)
     {
-        await Task.Delay(320);
-        if (WorkBlocked || !PresentationPolicy.CanCapture(Settings) || generation != captureGeneration) return;
-        new CaptureWindow((image, origin) => { _ = PublishCapture(image, origin); }).Show();
+        try {
+            Line.Retract();
+            await Line.WaitForHiddenAsync(TimeSpan.FromMilliseconds(900));
+            await Dispatcher.Yield(DispatcherPriority.Background);
+            if (WorkBlocked || !PresentationPolicy.CanCapture(Settings) || generation != captureGeneration ||
+                Line.IsVisible || Line.Revealed || Line.Busy || Line.MenuOpen || Line.ActiveTransferCount != 0) return;
+            // Let DWM finish presenting the hidden shelf before CopyFromScreen.
+            if (DwmFlush() < 0) throw new InvalidOperationException("桌面合成尚未完成");
+            var window = CreateCaptureWindow((image, origin) => { _ = PublishCapture(image, origin); });
+            activeCapture = window;
+            window.Closed += (_, _) => activeCapture = null;
+            window.Show();
+        }
+        catch (TimeoutException) {
+            Notify("暂未截图", "晾衣绳仍在使用中，请稍后重试。", System.Windows.Forms.ToolTipIcon.Info);
+        }
+        catch (Exception e) {
+            activeCapture?.Close();
+            activeCapture = null;
+            Notify("无法框选截图", e.Message, System.Windows.Forms.ToolTipIcon.Warning);
+        }
+        finally { capturePending = false; }
     }
     internal Task<bool> PublishCapture(BitmapSource image, Rect origin, Func<BitmapSource, string, Task>? save = null)
     {
@@ -219,6 +257,8 @@ public sealed partial class App : Application
                 else await Task.Run(() => MediaTools.SavePng(image, path));
                 encoded = true;
             }
+            if (Store.ExceedsImageByteLimit(path))
+                throw new PermanentCaptureException($"截图文件已保存到 {path}，但大小超过 64 MB 图库上限，无法加入晾衣绳和图片篮子。");
             await Store.Add(path, origin: origin, userInitiated: true);
             if (!Store.Collection.Any(photo => string.Equals(photo.Path, path, StringComparison.OrdinalIgnoreCase)))
                 throw new IOException("截图未能加入收藏。文件位置：" + path);
@@ -265,7 +305,7 @@ public sealed partial class App : Application
         if (Settings.GameDoNotDisturb == enabled) return;
         Settings.GameDoNotDisturb = enabled;
         UpdatePinVisibility();
-        if (enabled) { ++captureGeneration; sounds.Stop(); Line.SuspendForGameMode(); }
+        if (enabled) { ++captureGeneration; activeCapture?.Close(); sounds.Stop(); Line.SuspendForGameMode(); }
         SaveSettings();
         if (!TestMode && !RegisterShortcut(true)) Notify("晾图截图快捷键不可用", "退出游戏勿扰后，截图快捷键已被其他程序占用，请在快捷键菜单更改。", System.Windows.Forms.ToolTipIcon.Warning);
     }
@@ -279,18 +319,38 @@ public sealed partial class App : Application
         Settings.Log(title + ": " + message);
         if (PresentationPolicy.CanNotify(Settings)) tray?.ShowBalloonTip(6000, title, message, icon);
     }
-    void ShowWelcome()
+    internal void ShowWelcome()
+    {
+        if (welcome != null)
+        {
+            if (welcome.WindowState == WindowState.Minimized) welcome.WindowState = WindowState.Normal;
+            welcome.Activate();
+            return;
+        }
+        welcome = CreateWelcomeDialog();
+        welcome.Closed += (_, _) => welcome = null;
+        welcome.Show();
+    }
+    internal Window CreateWelcomeDialog()
     {
         var w = new Window { Title = "欢迎使用晾图", Width = 500, SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize };
         Theme.WindowStyle(w);
         var s = new StackPanel { Margin = new Thickness(28) };
         s.Children.Add(new TextBlock { Text = "截图，挂起来晾着。", FontSize = 26, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 16) });
-        s.Children.Add(new TextBlock { Text = "把鼠标停在屏幕顶边，晾衣绳就会滑下来。\n单击复制 · 双击打开 · 长按标注 · 拖拽分享\n\nCtrl+Alt+T  显示 / 隐藏\nCtrl+Alt+S  框选截图\n两组快捷键都可在托盘菜单中修改或关闭。\n\nWin+Shift+S 继续使用系统截图工具。开启下方选项后，自动接收系统截图和截图目录的新文件。Snipaste 等软件的复制图片，可在托盘开启“挂上复制的图片”。", TextWrapping = TextWrapping.Wrap, LineHeight = 24, Foreground = Theme.Muted });
-        var check = new CheckBox { Content = "接收 Windows 系统截图和录屏", Margin = new Thickness(0, 20, 0, 14), IsChecked = true };
+        s.Children.Add(new TextBlock { Text = "把鼠标停在屏幕顶边，晾衣绳就会滑下来。\n单击复制 · 双击打开 · 长按标注 · 拖拽分享\n长按夹子钉在桌面 · 图片篮子保留历史\n\nCtrl+Alt+T  显示 / 隐藏\nCtrl+Alt+S  框选截图\n两组快捷键都可在托盘菜单中修改或关闭。\n\nWin+Shift+S 继续使用系统截图工具。开启下方选项后，自动接收系统截图和截图目录的新文件。Snipaste 等软件的复制图片，可在托盘开启“挂上复制的图片”。", TextWrapping = TextWrapping.Wrap, LineHeight = 24, Foreground = Theme.Muted });
+        var check = new CheckBox { Content = "接收 Windows 系统截图和录屏", Margin = new Thickness(0, 20, 0, 14), IsChecked = !Settings.Welcomed || Settings.HandleScreenshots };
         s.Children.Add(check);
-        s.Children.Add(Theme.Primary("开始使用", () => { Settings.HandleScreenshots = check.IsChecked == true; SaveSettings(true); w.Close(); Line.Reveal(true, 5); }));
+        var start = Theme.Primary("开始使用", () => {
+            Settings.HandleScreenshots = check.IsChecked == true;
+            Settings.Welcomed = true;
+            SaveSettings(true);
+            w.Close();
+            Line.Reveal(true, 5);
+        });
+        start.IsDefault = true;
+        s.Children.Add(start);
         w.Content = s;
-        w.Show();
+        return w;
     }
 }
 

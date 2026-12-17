@@ -17,6 +17,7 @@ public sealed class LineWindow : Window
     string? edgeDisplay;
     bool openedOnPurpose;
     bool retractRequested;
+    TaskCompletionSource? hidden;
     readonly FullscreenProtection fullscreen;
     readonly Button basketButton;
     readonly BasketVisual basketArt = new();
@@ -260,6 +261,18 @@ public sealed class LineWindow : Window
         MoveTo(System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point(p.X, p.Y)), manual: true);
         Reveal(true, viaHotkey: viaHotkey);
     }
+    internal Task WaitForHiddenAsync(TimeSpan timeout)
+    {
+        if (!IsVisible && !Revealed) return Task.CompletedTask;
+        hidden ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        return hidden.Task.WaitAsync(timeout);
+    }
+    void SignalHidden()
+    {
+        if (IsVisible || Revealed) return;
+        hidden?.TrySetResult();
+        hidden = null;
+    }
     public void Retract()
     {
         if (!Revealed) return;
@@ -276,6 +289,7 @@ public sealed class LineWindow : Window
         void Complete() {
             if (Revealed || generation != visibilityGeneration) return;
             Hide(); glass?.Hide(); CompactSurface();
+            SignalHidden();
         }
         if (!SystemParameters.ClientAreaAnimation) Complete();
         else motion.Completed += (_, _) => Complete();
@@ -337,6 +351,7 @@ public sealed class LineWindow : Window
         CompactSurface();
         LineMotion.PrepareHidden(slide, -(PanelHeight + 12));
         rope.BeginAnimation(Rope.DeflectionProperty, null); rope.Deflection = 0; UpdateRopeMotion(null, EventArgs.Empty);
+        SignalHidden();
     }
     void Position(bool animate = true)
     {

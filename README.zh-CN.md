@@ -6,13 +6,21 @@
 
 ## 下载 0.10.7
 
+> **从 0.10.7 或更早版本升级**：这些发布包按原样迁移，内置更新仍指向旧 fork，查不到本仓库的新版本。请从[本仓库的发布页](https://github.com/shelter1995/liangtu/releases)手动下载新版。
+
 - [Windows x64 安装程序](https://github.com/shelter1995/liangtu/releases/download/windows-v0.10.7/Liangtu-0.10.7-Setup-x64-r1.exe)：适合大多数用户，自带 .NET 桌面运行时，安装到当前用户目录。
 - [Windows x64 便携 ZIP](https://github.com/shelter1995/liangtu/releases/download/windows-v0.10.7/Liangtu-0.10.7-Windows-x64-portable.zip)：完整解压后运行 Start.cmd 或 Liangtu.exe。
-- [完整 Release 与 SHA-256 校验文件](https://github.com/shelter1995/liangtu/releases/tag/windows-v0.10.7)。已有安装版使用内置升级时，下载 Installer-r1.zip；便携版使用 portable.zip。
-
-升级前保存编辑并从托盘退出旧版。0.8.2及更早版本请手动运行新安装程序或解压新便携包；后续版本可使用托盘“Windows更新与升级”。设置和收件箱沿用原目录。
+- [完整 Release 与 SHA-256 校验文件](https://github.com/shelter1995/liangtu/releases/tag/windows-v0.10.7)。
 
 支持 Windows 10/11 x64，主要在 Windows 11 验证。安装包未签名，Windows 可能显示未知发布者；附带 SHA-256 用于完整性核对。没有原生 ARM64 版。
+
+## 升级
+
+升级前请保存编辑。设置和收件箱沿用原目录。0.8.2 及更早版本请直接使用第 3 种方式。
+
+1. **在线检查**（已切换到本仓库更新源的后续版本）：从托盘打开“Windows 更新与升级”，点击“检查更新”。发现新版后点击“下载更新”，安装版自动下载 `Setup-x64-r*.exe`，便携版下载 `portable.zip`。
+2. **本地导入**：在同一窗口点击“导入更新包”，选择下载好的完整 ZIP，无需解压。安装版选 `Installer-r*.zip`，便携版选 `portable.zip`。前两种方式都在校验通过后点击“退出并更新”。
+3. **手动升级**：从托盘退出晾图。安装版直接运行新版 `Setup-x64-r*.exe`，便携版将新版 `portable.zip` 完整解压到原程序目录，覆盖旧文件。
 
 ## 日常使用
 
@@ -53,5 +61,3 @@ pwsh -File build.ps1
 晾图由 [shelter1995](https://github.com/shelter1995) 在本仓库独立维护。原始创意和 Windows 移植的源码基准来自 **Alejandro Buján** 的 [Tendedero](https://github.com/alejandrobujan/tendedero)，基于 v1.6.0、提交 `32a3e47187fdea7b2fd43b3ab5a913f0ed33724a`。来源和迁移记录见 [UPSTREAM.md](UPSTREAM.md)，后续维护流程见 [MAINTAINING.md](MAINTAINING.md)。
 
 保留原作者版权声明和[许可证](LICENSE)。原项目名称与图标不包含在代码授权内；晾图使用独立名称和图标，不代表原作者官方发布或背书。
-
-0.10.7 及更早的程序包按原文件迁移，内置更新仍指向之前的 fork。在包含新更新源的后续版本发布前，请从本仓库手动下载更新。

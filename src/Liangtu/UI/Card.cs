@@ -9,6 +9,10 @@ public sealed class Card : Canvas
         get;
     }
     readonly Border pin;
+    readonly Border cornerBridge = new() {
+        Width = 44, Height = 20, VerticalAlignment = VerticalAlignment.Top, HorizontalAlignment = HorizontalAlignment.Center,
+        Margin = new Thickness(0, 19, 0, 0), Background = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0)), Visibility = Visibility.Hidden
+    };
     readonly ClothesPegVisual peg = new();
     readonly PegHold pegHold = new();
     readonly DispatcherTimer pegTimer = new() { Interval = TimeSpan.FromMilliseconds(20) };
@@ -38,7 +42,8 @@ public sealed class Card : Canvas
     readonly TranslateTransform ropeFollow = new();
     readonly ScaleTransform density = new(1, 1);
     readonly Stopwatch clock = Stopwatch.StartNew(); Point down; double nudgeStart, nudgeAmount = 4, nudgeFrom; bool arriving = true; double copiedUntil;
-    bool hover, pressed, dragging, falling, cancelDragRequested, arrivalCancelled, copying; int copyRequest; double? fallingAt; public bool Busy => pressed || dragging || copying || pegHold.Active || pegCommitted || ContextMenu?.IsOpen == true;
+    Border? pressedCorner;
+    bool hover, pressed, dragging, falling, cancelDragRequested, arrivalCancelled, copying; int copyRequest; double? fallingAt; public bool Busy => pressed || pressedCorner != null || dragging || copying || pegHold.Active || pegCommitted || ContextMenu?.IsOpen == true;
     internal bool RenderingAttached { get; private set; }
     public double CardWidth => frame.Width; public double CardHeight => frame.Height;
     public Card(Photo photo, App app)
@@ -97,14 +102,22 @@ public sealed class Card : Canvas
         cross.Opacity = 0;
         cross.IsHitTestVisible = false;
         crossScale.ScaleX = crossScale.ScaleY = 1;
-        cross.MouseLeftButtonDown += (_, e) => { gesture.Cancel(); app.Discard(this); e.Handled = true; };
+        BindCorner(cross, () => app.Discard(this));
         cross.RenderTransform = crossScale;
         cross.RenderTransformOrigin = new Point(.5, .5);
         group.Children.Add(cross);
         trash = CornerAction("M6,6 L18,18 M18,6 L6,18");
         trash.ToolTip = "丢弃 · 移到回收站"; trash.HorizontalAlignment = HorizontalAlignment.Left; trash.VerticalAlignment = VerticalAlignment.Top;
-        trash.MouseLeftButtonDown += (_, e) => { e.Handled = true; gesture.Cancel(); app.Line.MenuOpen = true; try { app.DeletePhoto(Photo, app.Line); } finally { app.Line.MenuOpen = false; } };
+        BindCorner(trash, () => {
+            app.Line.MenuOpen = true;
+            try { app.DeletePhoto(Photo, app.Line); }
+            finally { app.Line.MenuOpen = false; }
+        });
         group.Children.Add(trash);
+        // Keep the pointer on the card across the gap to an outboard button.
+        // A layered HWND passes fully transparent pixels through to the desktop.
+        Panel.SetZIndex(cornerBridge, -1);
+        group.Children.Add(cornerBridge);
         if (photo.Video)
         {
             var play = Theme.Glass(new TextBlock { Text = "▶", FontSize = 12, Foreground = Theme.Ink, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }, 14, 0);
@@ -122,18 +135,37 @@ public sealed class Card : Canvas
         group.Children.Add(copied);
         MouseEnter += (_, _) => { hover = true; VisualState(); };
         MouseLeave += (_, _) => { hover = false; VisualState(); };
-        frame.MouseLeftButtonDown += (_, e) => { var p = e.GetPosition(frame); if (cross.Opacity > .1 && HitSurface.Contains(cross, frame, p, 14)) { app.Discard(this); e.Handled = true; return; } down = e.GetPosition(this); pressed = true; frame.CaptureMouse(); Act(gesture.Down(clock.Elapsed.TotalSeconds, e.ClickCount)); VisualState(); e.Handled = true; };
+        frame.MouseLeftButtonDown += (_, e) => { down = e.GetPosition(this); pressed = true; frame.CaptureMouse(); Act(gesture.Down(clock.Elapsed.TotalSeconds, e.ClickCount)); VisualState(); e.Handled = true; };
         frame.MouseLeftButtonUp += (_, e) => { if (pressed) { var action = gesture.Up(clock.Elapsed.TotalSeconds, Native.GetDoubleClickTime() / 1000.0); pressed = false; frame.ReleaseMouseCapture(); Act(action); VisualState(); } e.Handled = true; };
         frame.MouseMove += (_, e) => { if (pressed) { var v = e.GetPosition(this) - down; Act(gesture.Move(v.Length)); } };
         frame.LostMouseCapture += (_, _) => { if (pressed && !dragging) { pressed = false; gesture.Cancel(); VisualState(); } };
         frame.QueryContinueDrag += (_, e) => { if (e.EscapePressed || cancelDragRequested) { e.Action = DragAction.Cancel; e.Handled = true; } };
         frame.MouseDown += (_, e) => { if (e.ChangedButton == MouseButton.Middle) { gesture.Cancel(); app.Preview(Photo); e.Handled = true; } };
-        frame.MouseRightButtonUp += (_, e) => { gesture.Cancel(); e.Handled = true; NativeMenu.Show(app.PhotoMenu(Photo), app.Line); };
+        frame.MouseRightButtonUp += (_, e) => { gesture.Cancel(); e.Handled = true; NativeMenu.Show(app.PhotoMenu(Photo, PhotoMenuContext.Line, app.Line), app.Line); };
         Resize();
         if (arrivalPending) { frame.Opacity = 0; IsHitTestVisible = false; }
         Loaded += (_, _) => SetRenderingActive(IsVisible);
         IsVisibleChanged += (_, _) => { if (!IsVisible) { if(quickReturn)FinishArrival();else CancelArrivalFlight(); } SetRenderingActive(IsLoaded && IsVisible); };
         Unloaded += (_, _) => { CancelArrivalFlight(); returnAppearance=null; CancelInput(); SetRenderingActive(false); gesture.Cancel(); };
+    }
+    void BindCorner(Border button, Action action)
+    {
+        button.MouseLeftButtonDown += (_, e) => {
+            e.Handled = true;
+            gesture.Cancel();
+            if (button.CaptureMouse()) pressedCorner = button;
+        };
+        button.LostMouseCapture += (_, _) => {
+            if (pressedCorner == button) pressedCorner = null;
+        };
+        button.MouseLeftButtonUp += (_, e) => {
+            e.Handled = true;
+            if (pressedCorner != button || !button.IsMouseCaptured) return;
+            var inside = button.IsHitTestVisible && HitSurface.Contains(button, button, e.GetPosition(button), button.CornerRadius.TopLeft);
+            pressedCorner = null;
+            button.ReleaseMouseCapture();
+            if (inside) action();
+        };
     }
     void SetRenderingActive(bool active)
     {
@@ -159,9 +191,11 @@ public sealed class Card : Canvas
         group.Width = 250;
         group.Height = frame.Height + 14;
         Height = frame.Height + 34;
-        var actionWidth = Math.Max(64, frame.Width);
+        // Leave 2 DIP on either side of the 32 DIP peg, including the 3 DIP insets.
+        var actionWidth = Math.Max(pin.Width + 2 * (cross.Width + 3 + 2), frame.Width);
         cross.Margin = new Thickness((250 - actionWidth) / 2 + 3, 17, 0, 0);
         trash.Margin = new Thickness((250 + actionWidth) / 2 - 27, 17, 0, 0);
+        UpdateCornerBridge();
         if (!arrivalPending && !transferring && IsLoaded && IsVisible && SystemParameters.ClientAreaAnimation && double.IsFinite(previousWidth) && previousWidth > 0 && Math.Abs(previousWidth - frame.Width) > .01) {
             density.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(previousWidth / frame.Width, 1, TimeSpan.FromSeconds(.38)) { FillBehavior = FillBehavior.Stop, EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
             density.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(previousHeight / frame.Height, 1, TimeSpan.FromSeconds(.38)) { FillBehavior = FillBehavior.Stop, EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
@@ -170,8 +204,15 @@ public sealed class Card : Canvas
     public bool Contains(Point point)
     {
         if (lane is var bounds && bounds.HasValue && (point.X < bounds.Value.left || point.X > bounds.Value.right)) return false;
-        return IsHitTestVisible && Opacity > .05 && (HitSurface.Contains(frame, (Visual)app.Line.Content, point, frame.CornerRadius.TopLeft) || cross.IsHitTestVisible && HitSurface.Contains(cross, (Visual)app.Line.Content, point, 5) || trash.IsHitTestVisible && HitSurface.Contains(trash, (Visual)app.Line.Content, point, 5) || !Photo.Video && HitSurface.Contains(pin, (Visual)app.Line.Content, point, 0));
+        var layer = (Visual)app.Line.Content;
+        return IsHitTestVisible && Opacity > .05 && (HitSurface.Contains(frame, layer, point, frame.CornerRadius.TopLeft)
+            || cross.IsHitTestVisible && HitSurface.Contains(cross, layer, point, 5)
+            || trash.IsHitTestVisible && HitSurface.Contains(trash, layer, point, 5)
+            || cornerBridge.IsVisible && HitSurface.Contains(cornerBridge, layer, point, 0)
+            || !Photo.Video && HitSurface.Contains(pin, layer, point, 0));
     }
+    void UpdateCornerBridge() => cornerBridge.Visibility = cross.IsHitTestVisible && frame.Width < cornerBridge.Width
+        ? Visibility.Visible : Visibility.Hidden;
     void VisualState()
     {
         var size = pressed ? .975 : hover ? 1.025 : 1;
@@ -179,7 +220,14 @@ public sealed class Card : Canvas
         Theme.Animate(scale, ScaleTransform.ScaleYProperty, size, .16);
         var actionsVisible = hover && !dragging && !transferring && !arrivalPending;
         foreach (var button in new[] { cross, trash }) { button.IsHitTestVisible = actionsVisible; Theme.Animate(button, OpacityProperty, actionsVisible ? 1 : 0, .16); }
-        frame.Effect = new DropShadowEffect { BlurRadius = hover ? 12 : 8, ShadowDepth = hover ? 5 : 3, Opacity = Theme.Current.ShadowOpacity * (hover ? 1.3 : 1), Color = Colors.Black, Direction = 270 };
+        UpdateCornerBridge();
+        if (frame.Effect == null) frame.Shadow();
+        if (frame.Effect is DropShadowEffect shadow)
+        {
+            shadow.BlurRadius = hover ? 12 : 8;
+            shadow.ShadowDepth = hover ? 5 : 3;
+            shadow.Opacity = Theme.Current.ShadowOpacity * (hover ? 1.3 : 1);
+        }
     }
     void Act(GestureAction action)
     {
@@ -191,14 +239,12 @@ public sealed class Card : Canvas
                 _ = CopyPhoto();
                 break;
             case GestureAction.Open:
-                pressed = false;
-                frame.ReleaseMouseCapture();
-                app.Open(Photo);
-                break;
             case GestureAction.Edit:
+                gesture.Cancel();
                 pressed = false;
                 frame.ReleaseMouseCapture();
-                app.Edit(Photo);
+                if (action == GestureAction.Open) app.Open(Photo);
+                else app.Edit(Photo);
                 break;
             case GestureAction.Drag:
                 Drag();
@@ -224,12 +270,14 @@ public sealed class Card : Canvas
     public void SetCopied(bool value)
     {
         copying = false;
-        ((TextBlock)copied.Child).Text = "✓  " + Localization.Text("Copied");
         copiedUntil = value ? clock.Elapsed.TotalSeconds + 1.2 : 0;
-        if (value) { copied.BeginAnimation(OpacityProperty, null); copied.Opacity = 1; }
-        else Theme.Animate(copied, OpacityProperty, 0, .2);
         if (value)
+        {
+            ((TextBlock)copied.Child).Text = "✓  " + Localization.Text("Copied");
+            copied.BeginAnimation(OpacityProperty, null); copied.Opacity = 1;
             Nudge(1.6);
+        }
+        else Theme.Animate(copied, OpacityProperty, 0, .2);
     }
     internal void SetCopying()
     {
@@ -239,6 +287,8 @@ public sealed class Card : Canvas
     }
     public void CancelInput()
     {
+        pressedCorner?.ReleaseMouseCapture();
+        pressedCorner = null;
         CancelPegHold();
         if (dragging)
             cancelDragRequested = true;
@@ -448,7 +498,7 @@ public sealed class Card : Canvas
     {
         var data = new DataObject();
         data.SetData(DataFormats.FileDrop, new[] { photo.Path });
-        data.SetData("Preferred DropEffect", new MemoryStream(BitConverter.GetBytes(2)));
+        data.SetData("Preferred DropEffect", new MemoryStream(BitConverter.GetBytes(1)));
         if (!photo.Video)
             data.SetImage(MediaTools.LoadImage(photo.Path));
         return data;

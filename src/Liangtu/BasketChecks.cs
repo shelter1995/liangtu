@@ -14,7 +14,8 @@ internal static class BasketChecks
             void Check(string name, Action run) { try { run(); log.Add("PASS " + name); } catch (Exception e) { log.Add("FAIL " + name + ": " + e); } }
             void Assert(bool value, string message) { if (!value) throw new Exception(message); }
             try {
-                var settings = new Settings { Sounds = false, Welcomed = true, CollectionRevision = 1 };
+                // A stationary pointer at the top edge must not reveal the hidden arrival fixture.
+                var settings = new Settings { Sounds = false, Welcomed = true, CollectionRevision = 1, HoverReveal = false };
                 typeof(App).GetProperty(nameof(App.Settings))!.SetValue(app, settings);
                 typeof(App).GetProperty(nameof(App.TestMode))!.SetValue(app, true);
                 var store = new Store(settings); typeof(App).GetProperty(nameof(App.Store))!.SetValue(app, store);
@@ -22,7 +23,12 @@ internal static class BasketChecks
                 var path = Path.Combine(Settings.Inbox, "界面参考.png"); CreateSample(path); await store.Add(path);
                 var path2 = Path.Combine(Settings.Inbox, "操作说明.png"); File.Copy(path, path2, true); await store.Add(path2);
                 var photo = store.Items[0]; store.TakeDown(photo);
+                await CheckCopyFeedback(app, Check);
+                await CheckBasketExperience(app, Check);
                 var basket = new BasketWindow(app);
+                Check("basket immediately explains empty selection", () =>
+                    Assert(Descendants((DependencyObject)basket.Content).OfType<TextBlock>()
+                        .Any(t => t.Text == "选择一项查看大图；按 Ctrl / Shift 多选。"), "Missing guidance"));
                 Check("basket filters and preserves multiple selection on store changes", () => {
                     Assert(basket.MediaList.Items.Count == 2, "All count");
                     basket.MediaList.SelectAll(); store.Persist(); basket.Refresh(); Assert(basket.MediaList.SelectedItems.Count == 2, "Selection lost");
@@ -70,6 +76,220 @@ internal static class BasketChecks
             app.Shutdown(log.Any(l => l.StartsWith("FAIL")) ? 1 : 0);
         };
         return app.Run();
+    }
+    static async Task CheckBasketExperience(App app, Action<string, Action> check)
+    {
+        var original = app.Store;
+        var originalTheme = Theme.SelectedId;
+        var property = typeof(App).GetProperty(nameof(App.Store))!;
+        var store = new Store(app.Settings, new ClipboardWriter(), recycleFile: _ => { });
+        var thumbnail = original.Collection[0].Image;
+        var video = new Photo { Path = "deferred.mp4", Image = thumbnail, NeedsThumbnail = true, ThumbnailAttempt = DateTime.UtcNow };
+        store.Collection.Add(video);
+        for (int i = 0; i < 90; i++) {
+            var path = Path.Combine(Settings.Inbox, $"gallery-{i}.png");
+            File.Copy(original.Collection[0].Path, path, true);
+            store.Collection.Add(new Photo { Path = path, Image = thumbnail });
+        }
+        property.SetValue(app, store);
+        var basket = new BasketWindow(app);
+        var list = basket.MediaList;
+        IEnumerable<T> Controls<T>() => Descendants((DependencyObject)basket.Content).OfType<T>();
+        Button ActionButton(string name) => Controls<Button>().Single(b => Equals(b.Content, name));
+        try {
+            list.SelectedIndex = list.Items.Count - 1;
+            var inspector = Controls<Image>().Single(i => i.Source == thumbnail);
+            await Dispatcher.Yield(DispatcherPriority.Background);
+            // Simulate the deferred thumbnail completion without a codec or Store.Changed.
+            var frame = original.Collection[1].Image;
+            video.Image = frame;
+            video.NeedsThumbnail = false;
+            check("pending video updates the inspector on Image notification", () => {
+                if (frame == thumbnail || inspector.Source != frame) throw new Exception("Still showing placeholder");
+            });
+            list.SelectedIndex = 0;
+            video.Image = thumbnail;
+            check("tray settings update auto-hang and pin immediately", () => {
+                var auto = Controls<CheckBox>().Single(c => Equals(c.Content, "自动挂上新截图"));
+                var pin = ActionButton("钉在桌面");
+                var before = app.Settings.AutoHang;
+                try {
+                    app.Settings.AutoHang = !before; app.SaveSettings();
+                    if (auto.IsChecked != !before || !pin.IsEnabled) throw new Exception("Auto-hang or pin stale");
+                    app.SetGameDoNotDisturb(true);
+                    if (pin.IsEnabled) throw new Exception("Pin available during DND");
+                } finally {
+                    app.Settings.AutoHang = before; app.SetGameDoNotDisturb(false); app.SaveSettings();
+                }
+                if (auto.IsChecked != before || !pin.IsEnabled) throw new Exception("Settings not restored");
+            });
+            list.UnselectAll();
+            basket.ShowActivated = false; basket.ShowInTaskbar = false; basket.Opacity = 0;
+            Theme.Select("linen"); basket.Show();
+            foreach (var theme in new[] { "linen", "color-play" }) {
+                Theme.Select(theme);
+                basket.UpdateLayout();
+                var viewer = Descendants(list).OfType<ScrollViewer>().First();
+                viewer.ScrollToVerticalOffset(1850);
+                await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                var offset = viewer.VerticalOffset;
+                var rows = list.ItemsSource;
+                var panel = Descendants(list).OfType<VirtualizingTilePanel>().Single();
+                var first = Descendants(list).OfType<ListBoxItem>().Select(list.ItemContainerGenerator.IndexFromContainer).Min() + 4;
+                list.SelectedItems.Add(list.Items[first]); list.SelectedItems.Add(list.Items[first + 1]);
+                int changes = 0;
+                void Count(Photo? _) => changes++;
+                store.Changed += Count;
+                foreach (var action in new[] { "挂上绳子", "取下所选" }) {
+                    changes = 0;
+                    var button = ActionButton(action);
+                    button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                    check($"{theme} {action} keeps scroll, selection and bounded realization", () => {
+                        if (changes != 1 || store.Items.Count != (action == "挂上绳子" ? 2 : 0) || list.SelectedItems.Count != 2 || list.ItemsSource != rows)
+                            throw new Exception($"Changes={changes}, mounted={store.Items.Count}, selected={list.SelectedItems.Count}");
+                        if (offset < 1000 || Math.Abs(viewer.VerticalOffset - offset) > 1 || panel.RealizedCount is < 1 or > 30)
+                            throw new Exception($"Scroll {offset} -> {viewer.VerticalOffset}, realized={panel.RealizedCount}");
+                    });
+                }
+                store.Changed -= Count;
+                list.UnselectAll();
+                store.Trash(store.Collection[1], emitCue: false);
+                await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                check($"{theme} membership change preserves offset", () => {
+                    if (Math.Abs(viewer.VerticalOffset - offset) > 1) throw new Exception("Jumped after removal");
+                });
+            }
+            basket.PendingFilter.IsChecked = true;
+            basket.SearchBox.Text = "gallery-8";
+            var sequence = basket.CurrentRowPhotos();
+            var preview = new PreviewWindow(app, sequence[0], sequence) { ShowActivated = false, ShowInTaskbar = false, Opacity = 0 };
+            preview.Show();
+            try {
+                void KeyPress(Key key) => preview.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,
+                    PresentationSource.FromVisual(preview), Environment.TickCount, key) { RoutedEvent = Keyboard.KeyDownEvent });
+                Image Picture() => Descendants((DependencyObject)preview.Content).OfType<Image>().Single();
+                check("pending snapshot follows basket order in both directions", () => {
+                    KeyPress(Key.Right);
+                    if (!preview.Title.StartsWith(Path.GetFileName(sequence[1].Path))) throw new Exception("Wrong next");
+                    KeyPress(Key.Left);
+                    if (!preview.Title.StartsWith(Path.GetFileName(sequence[0].Path))) throw new Exception("Wrong previous");
+                });
+                var updated = BitmapSource.Create(73, 41, 96, 96, PixelFormats.Bgra32, null, new byte[73 * 41 * 4], 73 * 4);
+                MediaTools.SavePng(updated, sequence[0].Path);
+                await store.Reload(sequence[0]);
+                for (int i = 0; i < 100 && (Picture().Source as BitmapSource)?.PixelWidth != 73; i++) await Task.Delay(20);
+                check("reload replaces preview with edited full-resolution bitmap", () => {
+                    if (Picture().Source is not BitmapSource { PixelWidth: 73, PixelHeight: 41 }) throw new Exception("Stale preview");
+                });
+                var confirm = app.Settings.ConfirmBeforeDelete;
+                var changes = 0;
+                var writes = store.PersistCount;
+                store.Changed += _ => changes++;
+                try {
+                    app.Settings.ConfirmBeforeDelete = false;
+                    var deleted = app.DeletePhotos(sequence.Take(2), basket);
+                    check("basket deletion commits once for multiple photos", () => {
+                        if (deleted != 2 || changes != 1 || store.PersistCount != writes + 1)
+                            throw new Exception($"Deleted={deleted}, changes={changes}, writes={store.PersistCount - writes}");
+                    });
+                } finally { app.Settings.ConfirmBeforeDelete = confirm; }
+                check("preview skips deleted neighbors", () => {
+                    if (!preview.Title.StartsWith(Path.GetFileName(sequence[2].Path))) throw new Exception("Wrong survivor");
+                });
+            } finally { preview.Close(); }
+        } finally {
+            basket.Close();
+            property.SetValue(app, original);
+            Theme.Select(originalTheme);
+            original.Persist();
+        }
+    }
+    static async Task CheckCopyFeedback(App app, Action<string, Action> check)
+    {
+        var original = app.Store;
+        var property = typeof(App).GetProperty(nameof(App.Store))!;
+        bool current = false, failWrite = false, failFlush = false;
+        var published = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var persist = new TaskCompletionSource();
+        var writer = new ClipboardWriter(_ => { if (failWrite) throw new IOException(); }, () => { if (failFlush) throw new IOException(); },
+            _ => current, (_, _) => persist.Task);
+        var store = new Store(app.Settings, writer);
+        store.Collection.AddRange(original.Collection);
+        property.SetValue(app, store);
+        var basket = new BasketWindow(app);
+        try {
+            var list = basket.MediaList;
+            list.SelectedIndex = 0;
+            var first = Path.GetFileName(store.Collection.Last().Path);
+            var second = Path.GetFileName(store.Collection.First().Path);
+            var controls = Descendants((DependencyObject)basket.Content).ToArray();
+            var details = controls.OfType<TextBlock>().Single(t => t.Text.StartsWith(first + "\n"));
+            var button = controls.OfType<Button>().Single(b => Equals(b.Content, "复制"));
+            void Expect(string prefix, bool enabled = true) {
+                if (!details.Text.StartsWith(prefix) || button.IsEnabled != enabled)
+                    throw new Exception($"Expected {prefix}, got {details.Text}, enabled={button.IsEnabled}");
+            }
+            var cancelled = basket.CopyCurrent();
+            check("basket immediately reports pending copy", () => Expect("正在复制…", false));
+            var replacement = store.Copy(new Photo { Path = "replacement.mp4" });
+            await cancelled; await replacement;
+            check("basket cancellation restores photo details without success", () => Expect(first));
+            await basket.CopyCurrent();
+            check("basket external takeover does not claim success", () => Expect("剪贴板已被其他应用更新，请重试"));
+
+            var sequence = basket.CurrentRowPhotos();
+            var preview = new PreviewWindow(app, sequence[0], sequence);
+            try {
+                var status = Descendants((DependencyObject)preview.Content).OfType<TextBlock>().Single(t => t.Text.Contains("Ctrl+C 复制"));
+                await preview.CopyCurrent();
+                check("preview reports superseded clipboard", () => {
+                    if (!status.Text.Contains("剪贴板已被其他应用更新")) throw new Exception(status.Text);
+                });
+                var copyingPreview = preview.CopyCurrent();
+                Descendants((DependencyObject)preview.Content).OfType<Button>().Single(b => Equals(b.ToolTip, "下一项"))
+                    .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                await copyingPreview;
+                check("preview ignores copy completion after navigation", () => {
+                    if (!status.Text.Contains("Ctrl+C 复制")) throw new Exception(status.Text);
+                });
+            } finally { preview.Close(); }
+
+            current = true;
+            store.Copied += _ => published.TrySetResult();
+            var copying = basket.CopyCurrent();
+            await published.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            check("basket reports publication before persistence", () => {
+                if (copying.IsCompleted) throw new Exception("Persistence gate skipped");
+                Expect("已复制", false);
+            });
+            list.SelectedIndex = 1;
+            persist.SetResult();
+            await copying;
+            check("basket completion cannot overwrite a different photo", () => Expect(second));
+            var switching = basket.CopyCurrent();
+            list.SelectedIndex = 0;
+            await switching;
+            check("basket publication after switching preserves current photo", () => Expect(first));
+            var multiple = basket.CopyCurrent();
+            list.SelectAll();
+            await multiple;
+            check("basket publication cannot overwrite multiple selection", () => Expect("选择一项", false));
+            list.UnselectAll(); list.SelectedIndex = 0;
+            await basket.CopyCurrent();
+            check("basket keeps success after persistence", () => Expect("已复制"));
+            failWrite = true;
+            await basket.CopyCurrent();
+            check("basket reports failure before publication", () => Expect("复制失败，请重试"));
+            failWrite = false;
+            failFlush = true;
+            await basket.CopyCurrent();
+            check("basket distinguishes persistence failure after publication", () => Expect("已复制 · 请保持晾图运行以完成粘贴"));
+        } finally {
+            persist.TrySetResult();
+            basket.Close();
+            property.SetValue(app, original);
+        }
     }
     static IEnumerable<DependencyObject> Descendants(DependencyObject? root) {
         if (root == null) yield break;

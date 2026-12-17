@@ -73,7 +73,10 @@ public sealed partial class EditorWindow
             if (boldChoice != null) boldChoice.IsChecked = textBold;
             if (italicChoice != null) italicChoice.IsChecked = textItalic;
             if (deleteTextButton != null) deleteTextButton.IsEnabled = selectedText != null;
-            SetColor(color);
+            widthSlider.Value = brushWidth;
+            currentColor.Background = new SolidColorBrush(color);
+            currentColor.ToolTip = color.ToString();
+            foreach (var swatch in swatches) swatch.button.IsChecked = swatch.color == color;
         } finally { updatingTextProperties = false; }
     }
     internal void ChangeTextStyle(string font, double size, Color ink, bool bold, bool italic)
@@ -87,6 +90,7 @@ public sealed partial class EditorWindow
         ApplyTextView(texts[index]); CommitText(); UpdateSelectionView();
         }
         SyncTextProperties();
+        app.Settings.AnnotationColor = $"#{ink.R:X2}{ink.G:X2}{ink.B:X2}";
         app.Settings.TextFontFamily = textFont; app.Settings.TextFontSize = textSize; app.Settings.TextBold = bold; app.Settings.TextItalic = italic;
         try { app.Settings.Save(); } catch (Exception e) { Settings.Log("Text defaults " + e.Message); }
     }
@@ -108,8 +112,7 @@ public sealed partial class EditorWindow
         if (!texts.Any(t => t.Id == id)) return;
         if (selectedText != id) CommitText();
         selectedText = editingText = id; selectedShape = null;
-        var text = texts.Single(t => t.Id == id);
-        ReadTextStyle(text); RebuildTextViews(); UpdateSelectionView();
+        RebuildTextViews(); UpdateSelectionView();
         var input = textViews[id].input;
         if (IsVisible) { input.Focus(); Keyboard.Focus(input); input.CaretIndex = input.Text.Length; }
     }
@@ -142,8 +145,9 @@ public sealed partial class EditorWindow
         Panel.SetZIndex(textLayer, 100);
         if (!canvas.Children.Contains(textLayer)) canvas.Children.Add(textLayer);
         textLayer.IsHitTestVisible = editingText != null;
-        if (textProperties != null) textProperties.Visibility = tool == "文字" || selectedText != null ? Visibility.Visible : Visibility.Collapsed;
-        if (brushProperties != null) brushProperties.Visibility = tool == "文字" || selectedText != null ? Visibility.Collapsed : Visibility.Visible;
+        ReadSelectionStyle();
+        if (textProperties != null) textProperties.Visibility = ShowTextProperties ? Visibility.Visible : Visibility.Collapsed;
+        if (brushProperties != null) brushProperties.Visibility = ShowTextProperties ? Visibility.Collapsed : Visibility.Visible;
         foreach (var text in texts.ToArray()) {
             var id = text.Id;
             // Annotation content must use native text layout, not the window's

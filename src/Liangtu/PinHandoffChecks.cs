@@ -43,7 +43,7 @@ internal static class PinHandoffChecks
                 Check("shelf native surface remains bounded throughout pin transfer",()=>Assert(heights.All(h=>h<=maxHeight),"Full-screen shelf frame observed: "+heights.Max()));
                 Check("pin departure keeps a source or destination visible on every frame",()=>Assert(pinGaps==0,"Pin handoff contained empty frames: "+pinGaps));
                 Check("pin landing restores the destination and retires transfer windows",()=>Assert(pinned.IsVisible&&pinned.Opacity==1&&pinned.IsHitTestVisible&&line.ActiveTransferCount==0,"Pin landing was incomplete"));
-                line.Retract();await Task.Delay(450);
+                line.Retract();await line.WaitForHiddenAsync(TimeSpan.FromMilliseconds(900));
                 var gaps=0;var frameCount=0;
                 bool HasImage() {
                     if(!closed&&pinned.IsVisible&&pinned.Opacity>.95) return true;
@@ -74,6 +74,16 @@ internal static class PinHandoffChecks
                 Check("pin target is hidden before its first native show",()=>Assert(firstOpacity==0&&!firstInput,"Destination was shown before hiding it"));
                 deferred.FinishTransfer();
                 Check("landing clears opacity clocks before showing the pin",()=>Assert(deferred.Opacity==1&&!System.Windows.DependencyPropertyHelper.GetValueSource(deferred,UIElement.OpacityProperty).IsAnimated&&deferred.IsHitTestVisible,"An old opacity clock overrode landing"));
+                var beforeZoom = deferred.PictureBounds()!.Value;
+                deferred.Zoom(.8);
+                await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                Check("native zoom scales the picture without scaling its controls", () => {
+                    var after = deferred.PictureBounds()!.Value;
+                    Assert(Math.Abs(after.Width - beforeZoom.Width * .8) <= 3 && Math.Abs(after.Height - beforeZoom.Height * .8) <= 3,
+                        $"Unexpected picture zoom: {beforeZoom} -> {after}");
+                    Assert(Math.Abs(after.X + after.Width / 2 - beforeZoom.X - beforeZoom.Width / 2) <= 2 &&
+                           Math.Abs(after.Y + after.Height / 2 - beforeZoom.Y - beforeZoom.Height / 2) <= 2, "Zoom shifted picture center");
+                });
                 deferred.CloseWithoutReturn();
                 app.Pin(photo);var migrating=app.Windows.OfType<PinnedImageWindow>().Single();await Task.Delay(250);var migrationClosed=false;migrating.Closed+=(_,_)=>migrationClosed=true;
                 line.ApplyDisplayLayout(new DisplayGeometry("previous-display",line.Screen.Bounds,Native.Dpi(line.Screen),line.Screen.Primary));
@@ -106,6 +116,7 @@ internal static class PinHandoffChecks
                 Check("explicit return preserves manual reveal and settles above fullscreen",()=>Assert(line.Revealed&&line.IsVisible&&app.PinCount==0&&store.Items.Contains(photo),"Explicit return lost its manual presentation intent"));
                 store.TakeDown(photo,quiet:true);line.Retract();await Task.Delay(1400);settings.NewReveal=true;store.Mount(photo);
                 Check("manual return intent does not leak into later automatic mounts",()=>Assert(!line.Revealed&&!line.IsVisible,"A later automatic mount bypassed fullscreen protection"));
+                await UiChecks.CheckCapture(app, image, Check);
             } catch(Exception e) { log.Add("FAIL harness: "+e); }
             finally {
                 foreach(var window in app.Windows.OfType<PinnedImageWindow>().ToArray()) window.CloseWithoutReturn();line?.Close();

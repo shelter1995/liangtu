@@ -16,6 +16,8 @@ internal static class VideoParityChecks
                 void Assert(bool value,string message){if(!value)throw new Exception(message);}
                 async Task Test(string name,Func<Task> body){try{await body();log.Add("PASS "+name);}catch(Exception ex){log.Add("FAIL "+name+": "+ex.Message);}File.WriteAllLines(Path.Combine(Settings.Root,"results.txt"),log);}
                 var surface=window.AnnotationSurface;
+                void Press(UIElement target, Key key) => target.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,
+                    PresentationSource.FromVisual(window)!, Environment.TickCount, key) { RoutedEvent = Keyboard.PreviewKeyDownEvent });
                 await Test("common toolbar controls match image editor across all themes",async()=>{
                     var path=Path.Combine(Settings.Inbox,"reference.png");MediaTools.SavePng(MediaTools.VideoPlaceholder(),path);var reference=new EditorWindow(app,new Photo{Path=path}){Width=1120,Height=820};reference.Show();
                     try{foreach(var theme in new[]{"sky","paper","night","porcelain","darkroom","linen","color-play"}){
@@ -26,7 +28,7 @@ internal static class VideoParityChecks
                         }
                         var root=(FrameworkElement)window.Content;var image=new RenderTargetBitmap((int)root.ActualWidth,(int)root.ActualHeight,96,96,PixelFormats.Pbgra32);image.Render(root);MediaTools.SavePng(image,Path.Combine(Settings.Root,"video-"+theme+".png"));
                         root=(FrameworkElement)reference.Content;image=new RenderTargetBitmap((int)root.ActualWidth,(int)root.ActualHeight,96,96,PixelFormats.Pbgra32);image.Render(root);MediaTools.SavePng(image,Path.Combine(Settings.Root,"image-"+theme+".png"));
-                    }}finally{reference.Close();}
+                    }}finally{reference.CloseWithoutPrompt();}
                 });
                 await Test("video attributes offer image palette and continuous pen widths",()=> {
                     var colors=Children<RadioButton>(window).Where(x=>(x.ToolTip as string)?.StartsWith("颜色 #")==true).Select(x=>(string)x.ToolTip).ToArray();
@@ -84,13 +86,64 @@ internal static class VideoParityChecks
                 });
                 await Test("Q selection mode can switch back to the already used brush",()=>{
                     var brush=Children<RadioButton>(window).Single(x=>(x.ToolTip as string)?.StartsWith("画笔 ·")==true);brush.IsChecked=true;
-                    foreach(var key in new[]{Key.Q,Key.B})((UIElement)window.Content).RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(window)!,Environment.TickCount,key){RoutedEvent=Keyboard.PreviewKeyDownEvent});
+                    brush.Focus(); Press(brush, Key.Q);
+                    Assert(surface.Tool == "选择", "Focused radio button swallowed selection shortcut");
+                    Press(brush, Key.B);
                     Assert(surface.Tool=="画笔"&&brush.IsChecked==true,"Brush stayed in hidden selection mode");return Task.CompletedTask;
                 });
                 await Test("completed text scaling synchronizes font properties",()=>{
                     surface.SetElements(Array.Empty<VideoAnnotation>());window.Playback.Seek(0);surface.TextSize=28;surface.AddText(new(100,100),"缩放文字");var corner=surface.Selected!.Bounds.BottomRight;
-                    typeof(VideoAnnotationSurface).GetMethod("StartGesture",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!.Invoke(surface,new object?[]{corner,"br"});surface.MoveStroke(corner+new Vector(40,30));surface.EndStroke(corner+new Vector(40,30));
+                    surface.StartGesture(corner,"br");surface.MoveStroke(corner+new Vector(40,30));surface.EndStroke(corner+new Vector(40,30));
                     Assert(surface.Selected!.Text!.FontSize>28&&surface.TextSize==surface.Selected.Text.FontSize,"Scaled text keeps old font size in attribute controls");return Task.CompletedTask;
+                });
+                await Test("horizontal inward resize of rotated video text holds the opposite corner", () => {
+                    surface.SetElements(Array.Empty<VideoAnnotation>()); window.Playback.Seek(0); surface.TextSize = 40;
+                    surface.AddText(new(180, 110), "字");
+                    var bounds = surface.Selected!.Bounds;
+                    var center = bounds.TopLeft + new Vector(bounds.Width / 2, bounds.Height / 2);
+                    surface.StartGesture(center - new Vector(0, 60), "rotate");
+                    surface.EndStroke(center + new Vector(60, -60));
+                    bounds = surface.Selected!.Bounds;
+                    Assert(Math.Abs(surface.Selected.Text!.Angle - 45) < .001 &&
+                        (bounds.TopLeft + new Vector(bounds.Width / 2, bounds.Height / 2) - center).Length < .01, "Rotation pivot shifted");
+                    surface.StartGesture(bounds.TopLeft, "tl");
+                    surface.EndStroke(bounds.TopLeft + new Vector(bounds.Width / 2, 0));
+                    Assert(Math.Abs(surface.Selected!.Text!.FontSize - 20) < .001 && surface.TextSize == surface.Selected.Text.FontSize, "Horizontal drag did not shrink text");
+                    Assert((bounds.BottomRight - surface.Selected.Bounds.BottomRight).Length < .01, "Opposite anchor drifted");
+                    return Task.CompletedTask;
+                });
+                await Test("trim end creation immediately reveals both shape and editable text", () => {
+                    surface.SetElements(Array.Empty<VideoAnnotation>()); surface.SelectTool("矩形");
+                    try {
+                        window.Timeline.SetEnd(2);
+                        Assert(window.Playback.Position == 2, "End handle did not seek");
+                        surface.BeginStroke(new(40, 40)); surface.EndStroke(new(180, 120));
+                        var shape = surface.Selected!;
+                        Assert(shape.Time.Contains(window.Playback.Position) && !shape.Time.Contains(2), "Playhead not inside half-open interval");
+                        Assert(Children<System.Windows.Shapes.Path>(surface).Any(p => p.IsVisible && p.Data == shape.Shape!.Geometry)
+                            && Children<TextSelectionFrame>(surface).Any(f => f.IsVisible), "Shape or selection frame hidden");
+                        surface.SelectTool("文字");
+                        surface.BeginStroke(new(40, 80)); surface.EndStroke(new(40, 80));
+                        Assert(surface.SelectedId == shape.Id && Children<Slider>(window).Single().IsVisible
+                            && !Children<ComboBox>(window).Single(c => c.IsEditable).IsVisible, "Text tool hid shape attributes");
+                        window.Timeline.SetEnd(2);
+                        surface.BeginStroke(new(240, 120));
+                        Assert(surface.IsEditingText && surface.Selected!.Time.Contains(window.Playback.Position)
+                            && Children<TextBox>(surface).Any(t => t.IsVisible && !t.IsReadOnly), "Text not editable at trim end");
+                    } finally { surface.CommitText(); window.Timeline.ResetSelection(); }
+                    return Task.CompletedTask;
+                });
+                await Test("focused timeline thumb consumes both arrows without moving selected annotation", () => {
+                    surface.SetElements(Array.Empty<VideoAnnotation>()); window.Playback.Seek(0);
+                    var text = surface.AddText(new(100, 100), "位置");
+                    var thumb = Children<TimelineThumb>(window.Timeline).First();
+                    thumb.Focus();
+                    Assert(window.Timeline.IsKeyboardFocusWithin, "Timeline did not acquire keyboard focus");
+                    Press(thumb, Key.Right);
+                    Assert(Math.Abs(window.Timeline.Range.Start - .1) < .001 && surface.Selected == text, "Right moved annotation or missed thumb");
+                    Press(thumb, Key.Left);
+                    Assert(window.Timeline.Range.Start == 0 && surface.Selected == text, "Left moved annotation or missed thumb");
+                    return Task.CompletedTask;
                 });
                 await Test("adding deleting and selecting annotations keeps video bounds stable",async()=> {
                     foreach(var theme in new[]{"sky","linen","color-play","darkroom"}) {
@@ -103,7 +156,7 @@ internal static class VideoParityChecks
                         foreach(var item in surface.Elements.ToArray()){surface.Select(item.Id);surface.DeleteSelected();}await Task.Delay(50);window.UpdateLayout();Same("last object deleted");
                     }
                 });
-            } finally {window.Close();File.WriteAllLines(Path.Combine(Settings.Root,"results.txt"),log);app.Shutdown(log.Any(x=>x.StartsWith("FAIL"))?1:0);}
+            } finally {window.CloseWithoutPrompt();File.WriteAllLines(Path.Combine(Settings.Root,"results.txt"),log);app.Shutdown(log.Any(x=>x.StartsWith("FAIL"))?1:0);}
         };return app.Run();
     }
     static IEnumerable<T> Children<T>(DependencyObject node)where T:DependencyObject{if(node is T item)yield return item;for(int i=0;i<VisualTreeHelper.GetChildrenCount(node);i++)foreach(var child in Children<T>(VisualTreeHelper.GetChild(node,i)))yield return child;}

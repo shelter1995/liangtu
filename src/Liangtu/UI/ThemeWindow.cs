@@ -3,7 +3,6 @@ namespace Liangtu;
 
 internal sealed class ThemeWindow : Window
 {
-    readonly App app;
     readonly Dictionary<string, Border> choices = new();
     readonly TextBlock selected;
     readonly CheckBox follow;
@@ -11,13 +10,13 @@ internal sealed class ThemeWindow : Window
     internal ScrollViewer ThemeScroll { get; }
     public ThemeWindow(App app)
     {
-        this.app = app; Title = "外观主题 · 晾图"; Width = 980; Height = 740; MinWidth = 760; MinHeight = 470; Theme.WindowStyle(this);
+        Title = "外观主题 · 晾图"; Width = 980; Height = 740; MinWidth = 760; MinHeight = 470; Theme.WindowStyle(this);
         var root = new DockPanel { Margin = new Thickness(26) }; Content = root;
         var heading = new StackPanel { Margin = new Thickness(0, 0, 0, 22) }; heading.Children.Add(Theme.Text("选择一套完整的外观", 25));
         heading.Children.Add(Theme.Text("绳子、夹子、篮子、窗口图标和托盘图标一起变化。", 13, Theme.Muted)); DockPanel.SetDock(heading, Dock.Top); root.Children.Add(heading);
         var footer = new StackPanel { Margin = new Thickness(0, 20, 0, 0) };
-        follow = new CheckBox { Content = "跟随 Windows 深浅色，自动使用晴空或夜航", Margin = new Thickness(0, 0, 0, 10), IsChecked = app.Settings.ThemeId == "system", Foreground = Theme.Ink };
-        follow.Click += (_, _) => { app.SetTheme(follow.IsChecked == true ? "system" : Theme.Current.Id); RefreshSelection(); };
+        follow = new CheckBox { Content = "跟随 Windows 深浅色，自动使用晴空或夜航", Margin = new Thickness(0, 0, 0, 10), Foreground = Theme.Ink };
+        follow.Click += (_, _) => app.SetTheme(follow.IsChecked == true ? "system" : Theme.Current.Id);
         selected = Theme.Text("", 12, Theme.Muted); footer.Children.Add(follow); footer.Children.Add(selected);
         var export=Theme.Button("导出当前主题图标…",()=>{
             var dialog=new Microsoft.Win32.SaveFileDialog { Title="导出主题图标",FileName="晾图-"+Theme.Current.Name+".ico",DefaultExt=".ico",Filter="Windows 图标|*.ico",AddExtension=true };
@@ -39,7 +38,7 @@ internal sealed class ThemeWindow : Window
             var face = new Border { Child = stack, Background = Theme.ControlSurface, Padding = new Thickness(14), CornerRadius = new CornerRadius(profile.ControlRadius), BorderThickness = new Thickness(1), BorderBrush = Theme.Outline, Margin = new Thickness(5) };
             var button = new Button { Content = face, Background = Brushes.Transparent, BorderThickness = new Thickness(0), Padding = new Thickness(0), Cursor = Cursors.Hand, HorizontalContentAlignment = HorizontalAlignment.Stretch };
             button.Template = (ControlTemplate)System.Windows.Markup.XamlReader.Parse("<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' TargetType='Button'><ContentPresenter/></ControlTemplate>");
-            System.Windows.Automation.AutomationProperties.SetName(button, "使用" + profile.Name + "主题"); button.Click += (_, _) => { app.SetTheme(profile.Id); RefreshSelection(); };
+            System.Windows.Automation.AutomationProperties.SetName(button, "使用" + profile.Name + "主题"); button.Click += (_, _) => app.SetTheme(profile.Id);
             button.GotKeyboardFocus += (_, _) => { face.BorderBrush = Theme.Accent; button.BringIntoView(); }; button.LostKeyboardFocus += (_, _) => RefreshSelection();
             choices[profile.Id] = face; grid.Children.Add(button);
             ThemeButtons.Add(button);
@@ -52,11 +51,14 @@ internal sealed class ThemeWindow : Window
             if(next<0 && e.Key is not (Key.Left or Key.Up)) return;
             next=Math.Clamp(next,0,ThemeButtons.Count-1); ThemeButtons[next].Focus(); ThemeButtons[next].BringIntoView(); e.Handled=true;
         };
-        KeyDown += (_, e) => { if (e.Key == Key.Escape) Close(); }; RefreshSelection();
+        KeyDown += (_, e) => { if (e.Key == Key.Escape) Close(); };
+        Theme.Changed += RefreshSelection;
+        Closed += (_, _) => Theme.Changed -= RefreshSelection;
+        RefreshSelection();
     }
     void RefreshSelection()
     {
-        follow.IsChecked = app.Settings.ThemeId == "system";
+        follow.IsChecked = Theme.SelectedId == "system";
         foreach (var (id, face) in choices) { face.BorderBrush = id == Theme.Current.Id ? Theme.Accent : Theme.Outline; face.BorderThickness = new Thickness(id == Theme.Current.Id ? 2 : 1); }
         selected.Text = "当前：" + Theme.Current.Name + "。切换主题不会清除正在编辑的标注。";
     }

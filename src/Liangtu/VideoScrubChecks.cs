@@ -50,7 +50,7 @@ public static class VideoScrubChecks
                 window.Playback.EndScrub();
             }
             catch(Exception e) { log.Add("FAIL " + e); }
-            finally { window.Close(); File.WriteAllLines(Path.Combine(Settings.Root,"results.txt"),log); app.Shutdown(log.Any(l=>l.StartsWith("FAIL")) ? 1 : 0); }
+            finally { window.CloseWithoutPrompt(); File.WriteAllLines(Path.Combine(Settings.Root,"results.txt"),log); app.Shutdown(log.Any(l=>l.StartsWith("FAIL")) ? 1 : 0); }
         };
         return app.Run();
     }

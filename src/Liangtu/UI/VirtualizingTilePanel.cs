@@ -65,7 +65,8 @@ internal sealed class VirtualizingTilePanel : VirtualizingPanel, IScrollInfo
     {
         base.OnItemsChanged(sender,args);
         if(args.Action==System.Collections.Specialized.NotifyCollectionChangedAction.Reset) {
-            RemoveInternalChildRange(0,InternalChildren.Count); offset=0;
+            // MeasureOverride clamps the previous offset to the new extent.
+            RemoveInternalChildRange(0,InternalChildren.Count);
         } else if(args.ItemUICount>0 && args.Action is System.Collections.Specialized.NotifyCollectionChangedAction.Remove or System.Collections.Specialized.NotifyCollectionChangedAction.Replace or System.Collections.Specialized.NotifyCollectionChangedAction.Move) {
             var start=args.Action==System.Collections.Specialized.NotifyCollectionChangedAction.Move?args.OldPosition.Index:args.Position.Index;
             if(start>=0 && start<InternalChildren.Count) RemoveInternalChildRange(start,Math.Min(args.ItemUICount,InternalChildren.Count-start));

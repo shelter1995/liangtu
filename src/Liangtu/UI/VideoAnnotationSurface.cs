@@ -1,5 +1,6 @@
 using System.Windows.Controls.Primitives;
 using System.Windows.Shapes;
+using ObjectHandle = Liangtu.EditorWindow.ObjectHandle;
 
 namespace Liangtu;
 
@@ -39,6 +40,7 @@ internal sealed class VideoAnnotationSurface : Grid
     public int PixelHeight => (int)scene.Height;
     public double Zoom => viewport.Zoom;
     public event Action? Edited, SelectionChanged;
+    public event Action<double>? SeekRequested;
     public event Action<string>? Hint;
 
     public VideoAnnotationSurface(MediaElement media, Action pause)
@@ -99,7 +101,9 @@ internal sealed class VideoAnnotationSurface : Grid
         var length = CreationRange.End - CreationRange.Start;
         if (length <= 0) throw new InvalidOperationException("视频尚未载入");
         var start = Math.Clamp(position, CreationRange.Start, CreationRange.End - Math.Min(.1, length));
-        return new(start, Math.Min(start + 3, CreationRange.End));
+        var time = new VideoElementTime(start, Math.Min(start + 3, CreationRange.End));
+        if (position >= time.End) SeekRequested?.Invoke(Math.Max(time.Start, time.End - .05));
+        return time;
     }
     public VideoAnnotation AddText(Point point, string text = "")
     {
@@ -215,7 +219,7 @@ internal sealed class VideoAnnotationSurface : Grid
             drawing.Stroke = new SolidColorBrush(Ink); drawing.StrokeThickness = StrokeWidth*(Tool=="荧光笔"?6:1);drawing.Opacity=Tool=="荧光笔"?.35:1; drawing.IsHitTestVisible = false; scene.Children.Add(drawing); scene.CaptureMouse();
         }
     }
-    void StartGesture(Point point, string? kind)
+    internal void StartGesture(Point point, string? kind)
     {
         before = Selected; if (before == null) return;
         gestureStart = point; handle = kind; scene.CaptureMouse();
@@ -227,6 +231,16 @@ internal sealed class VideoAnnotationSurface : Grid
         if (gestureStart is not Point start) return;
         if (before != null) {
             var matrix = Matrix.Identity; var bounds = before.Bounds;
+            if (before.Text != null && handle != null) {
+                var kind = handle switch {
+                    "tl" => ObjectHandle.TopLeft, "tr" => ObjectHandle.TopRight,
+                    "bl" => ObjectHandle.BottomLeft, "br" => ObjectHandle.BottomRight,
+                    "rotate" => ObjectHandle.Rotate, _ => throw new InvalidOperationException()
+                };
+                var result = EditorWindow.TransformObject(bounds, kind, start, point, shift, before.Text);
+                Replace(before with { Text = result.text });
+                return;
+            }
             if (handle == "rotate") {
                 var center = new Point(bounds.X + bounds.Width / 2, bounds.Y + bounds.Height / 2);
                 var angle = (Math.Atan2(point.Y - center.Y, point.X - center.X) - Math.Atan2(start.Y - center.Y, start.X - center.X)) * 180 / Math.PI;
@@ -234,7 +248,7 @@ internal sealed class VideoAnnotationSurface : Grid
             } else if (handle != null) {
                 var anchor = handle switch { "tl" => bounds.BottomRight, "tr" => bounds.BottomLeft, "bl" => bounds.TopRight, _ => bounds.TopLeft };
                 double sx = Math.Abs(start.X - anchor.X) < .01 ? 1 : Math.Clamp((point.X - anchor.X) / (start.X - anchor.X), .05, 20), sy = Math.Abs(start.Y - anchor.Y) < .01 ? 1 : Math.Clamp((point.Y - anchor.Y) / (start.Y - anchor.Y), .05, 20);
-                if (shift || before.Text != null) sx = sy = Math.Max(.05, Math.Max(sx, sy)); matrix.ScaleAt(sx, sy, anchor.X, anchor.Y);
+                if (shift) sx = sy = Math.Max(sx, sy); matrix.ScaleAt(sx, sy, anchor.X, anchor.Y);
             } else matrix.Translate(point.X - start.X, point.Y - start.Y);
             var changed=before.Transform(matrix);Replace(handle==null?ClampMovedText(changed):changed); return;
         }

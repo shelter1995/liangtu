@@ -1,7 +1,30 @@
-param([string]$Version='0.9.4',[string]$InstallerRevision='1',[switch]$TestInstall,[string]$TestDataRoot='', [string]$FFmpegUrl='')
+param([string]$Version='',[string]$InstallerRevision='1',[switch]$TestInstall,[string]$TestDataRoot='', [string]$FFmpegUrl='')
 $ErrorActionPreference='Stop'
 $projectRoot=Split-Path $PSScriptRoot -Parent
+if([string]::IsNullOrWhiteSpace($Version)){
+    $project=Join-Path $projectRoot 'src/Liangtu/Liangtu.csproj'
+    $Version=([xml](Get-Content -LiteralPath $project -Raw)).Project.PropertyGroup.Version
+    if([string]::IsNullOrWhiteSpace($Version)){throw "Missing Version in $project"}
+    $Version=$Version.Trim()
+}
 $source=Join-Path $projectRoot ('dist/Liangtu-'+$Version)
+$infoPath=Join-Path $source 'update-info.json'
+if(Test-Path -LiteralPath $infoPath){
+    $packageVersion=(Get-Content -LiteralPath $infoPath -Raw | ConvertFrom-Json).version
+    if($packageVersion -isnot [string] -or $packageVersion -cne $Version){
+        throw "update-info.json version mismatch: expected $Version, found '$packageVersion'"
+    }
+}
+$appPath=Join-Path $source 'Liangtu.exe'
+if(Test-Path -LiteralPath $appPath){
+    $versionInfo=(Get-Item -LiteralPath $appPath).VersionInfo
+    # Allow a revision or build suffix, but never match 0.10.70 against 0.10.7.
+    $prefix='^'+[regex]::Escape($Version)+'(?:$|[.+-])'
+    foreach($field in 'ProductVersion','FileVersion'){
+        $actual=$versionInfo.$field
+        if($actual -cnotmatch $prefix){throw "Liangtu.exe $field mismatch: expected $Version, found '$actual'"}
+    }
+}
 $compiler=Join-Path $projectRoot '.tools/InnoSetup/ISCC.exe'
 if(-not(Test-Path -LiteralPath $compiler)){throw 'Missing Inno Setup compiler in .tools/InnoSetup'}
 if(-not(Test-Path -LiteralPath (Join-Path $source 'SHA256SUMS.json'))){throw 'Build and verify the portable release first'}

@@ -1,3 +1,4 @@
+using System.Windows.Controls.Primitives;
 namespace Liangtu;
 
 internal static class EditorChecks
@@ -9,6 +10,31 @@ internal static class EditorChecks
             var pixels = new byte[w * h * 4]; for (int i = 0; i < pixels.Length; i += 4) { pixels[i + 2] = red; pixels[i + 3] = 255; }
             var b = BitmapSource.Create(w, h, 96, 96, PixelFormats.Bgra32, null, pixels, w * 4); b.Freeze(); return b;
         }
+        test("raster eraser restores only sampled circles including alpha and clipped edges", () => {
+            const int w = 320, h = 25;
+            var pixels = new byte[w * h * 4];
+            for (int i = 0; i < w * h; i++) {
+                pixels[i * 4] = (byte)(i % 101);
+                pixels[i * 4 + 1] = (byte)(i / w);
+                pixels[i * 4 + 3] = (byte)(128 + i % 128);
+            }
+            var clean = BitmapSource.Create(w, h, 96, 96, PixelFormats.Pbgra32, null, pixels, w * 4);
+            var eraser = new RasterEraser(Bitmap(w, h, 200), clean);
+            eraser.Erase(new(7, 11), new(307, 11), 2);
+            eraser.Erase(new(0, 0), new(0, 0), 3);
+            var actual = new byte[pixels.Length];
+            eraser.Image.CopyPixels(actual, w * 4, 0);
+            for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+                int dx = x - Math.Clamp(x, 7, 307), dy = y - 11;
+                bool erased = dx * dx + dy * dy <= 4 || x * x + y * y <= 9;
+                int offset = (y * w + x) * 4;
+                for (int c = 0; c < 4; c++) {
+                    int expected = erased ? pixels[offset + c] : c == 3 ? 255 : c == 2 ? 200 : 0;
+                    if (actual[offset + c] != expected)
+                        throw new Exception($"Pixel ({x},{y}) channel {c} expected {expected}, got {actual[offset + c]}");
+                }
+            }
+        });
         test("editor redo restores cropped image and matching eraser baseline", () => {
             var original = Bitmap(4, 3, 20); var cropped = Bitmap(2, 2, 80); var baseline = Bitmap(2, 2, 20);
             var history = new EditHistory(original); history.Commit(cropped, baseline);
@@ -91,6 +117,58 @@ internal static class EditorChecks
             for (int i = 0; i < VisualTreeHelper.GetChildrenCount(node); i++) { var result = FindCanvas(VisualTreeHelper.GetChild(node, i)); if (result != null) return result; }
             return null;
         }
+        foreach (var tool in new[] { "直线", "荧光笔" })
+        test("text tool selects existing ink and edits color and width in single undo steps: " + tool, () => {
+            var editor = Create();
+            try {
+                var controls = TextChecks.Descendants((DependencyObject)editor.Content).ToArray();
+                var slider = controls.OfType<Slider>().Single();
+                var font = controls.OfType<ComboBox>().Single(c => Equals(c.ToolTip, "文字字体"));
+                var red = controls.OfType<RadioButton>().Single(c => Equals(c.ToolTip, "颜色 #E24D40"));
+                var blue = controls.OfType<RadioButton>().Single(c => Equals(c.ToolTip, "颜色 #267BDC"));
+                editor.SelectTool(tool); red.IsChecked = true; slider.Value = 5;
+                editor.BeginStroke(new(100, 100)); editor.EndStroke(new(300, 100));
+                var original = editor.Shapes.Single();
+                editor.SelectTool("画笔"); blue.IsChecked = true; slider.Value = 12;
+                editor.SelectTool("文字"); editor.BeginStroke(new(180, 100)); editor.EndStroke(new(180, 100));
+                Assert(editor.SelectedShape == original.Id && slider.Value == 5 && red.IsChecked == true);
+                Assert(((FrameworkElement)slider.Parent).Visibility == Visibility.Visible && ((FrameworkElement)font.Parent).Visibility == Visibility.Collapsed);
+                blue.IsChecked = true;
+                var colored = editor.Shapes.Single();
+                Assert(colored == (original with { Color = AnnotationColors.Parse("#267BDC") }));
+                slider.RaiseEvent(new DragStartedEventArgs(0, 0));
+                for (int i = 6; i <= 15; i++) {
+                    slider.Value = i;
+                    Assert(editor.Shapes.Single().Width == i * (tool == "荧光笔" ? 6 : 1));
+                }
+                slider.RaiseEvent(new DragCompletedEventArgs(0, 0, false));
+                editor.Undo(); Assert(editor.Shapes.Single() == colored && slider.Value == 5 && blue.IsChecked == true);
+                editor.Undo(); Assert(editor.Shapes.Single() == original && red.IsChecked == true);
+                editor.Redo(); Assert(editor.Shapes.Single() == colored && blue.IsChecked == true);
+            } finally { editor.CloseWithoutPrompt(); }
+        });
+        test("undo and redo of image text scaling synchronize font size and selection", () => {
+            var editor = Create();
+            try {
+                IEnumerable<T> Controls<T>() => TextChecks.Descendants((DependencyObject)editor.Content).OfType<T>();
+                editor.SelectTool("文字"); editor.BeginStroke(new(100, 100));
+                Controls<TextBox>().Single(t => t.AcceptsReturn && !t.IsReadOnly).Text = "缩放文字";
+                editor.SelectTool("画笔"); editor.BeginStroke(new(110, 110)); editor.EndStroke(new(110, 110));
+                var size = Controls<ComboBox>().Single(c => c.IsEditable);
+                var original = editor.Texts.Single();
+                var handle = Controls<System.Windows.Shapes.Shape>().Single(s => System.Windows.Automation.AutomationProperties.GetName(s) == "对象手柄 BottomRight");
+                var corner = new Point(Canvas.GetLeft(handle) + handle.Width / 2, Canvas.GetTop(handle) + handle.Height / 2);
+                editor.BeginStroke(corner); editor.EndStroke(corner + new Vector(60, 0));
+                var scaled = editor.Texts.Single();
+                Assert(scaled.FontSize > original.FontSize);
+                void Check(TextAnnotation expected) {
+                    Assert(editor.SelectedText == expected.Id && editor.Texts.Single() == expected);
+                    Assert(((FrameworkElement)size.Parent).Visibility == Visibility.Visible && size.Text == expected.FontSize.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                }
+                editor.Undo(); Check(original);
+                editor.Redo(); Check(scaled);
+            } finally { editor.CloseWithoutPrompt(); }
+        });
         foreach (var tool in new[] { "矩形", "圆形" })
         test("Shift live preview, final commit and undo/redo: " + tool, () => {
             var editor = Create();
@@ -110,7 +188,7 @@ internal static class EditorChecks
                 editor.SelectTool("裁剪"); editor.BeginStroke(new Point(20, 20)); editor.MoveStroke(new Point(100, 60), true);
                 Assert(!editor.UpdateShapeConstraint(true)); editor.EndStroke(new Point(100, 60), true);
                 Assert(editor.Flatten().PixelWidth == 80 && editor.Flatten().PixelHeight == 40);
-            } finally { for (int i = 0; i < 35; i++) editor.Undo(); editor.Close(); }
+            } finally { editor.CloseWithoutPrompt(); }
         });
         foreach (var tool in new[] { "直线", "箭头" })
         test("Shift line live toggle, arrowhead alignment and history: " + tool, () => {
@@ -140,7 +218,7 @@ internal static class EditorChecks
                 editor.Undo(); Assert(original.SequenceEqual(Pixels(editor.Flatten())));
                 editor.BeginStroke(new Point(0, 100)); editor.EndStroke(new Point(-120, 60), true);
                 editor.Redo(); Assert(preview.SequenceEqual(Pixels(editor.Flatten())));
-            } finally { for (int i = 0; i < 35; i++) editor.Undo(); editor.Close(); }
+            } finally { editor.CloseWithoutPrompt(); }
         });
         test("editor zoom/pan never changes saved pixel dimensions or annotation coordinates", () => {
             var editor = Create();
@@ -154,7 +232,7 @@ internal static class EditorChecks
                 Assert(expected.SequenceEqual(Pixels(MediaTools.LoadImage(output))));
                 editor.Undo(); Assert(Pixels(editor.Flatten()).SequenceEqual(Pixels(original)));
                 editor.Redo(); Assert(Pixels(editor.Flatten()).SequenceEqual(expected));
-            } finally { for (int i = 0; i < 35; i++) editor.Undo(); editor.Close(); }
+            } finally { editor.CloseWithoutPrompt(); }
         });
         test("editor cancelled crop preserves redo and crop/rotate restore correct image sizes", () => {
             var editor = Create();
@@ -165,7 +243,65 @@ internal static class EditorChecks
                 editor.Rotate(); Assert(editor.Flatten().PixelWidth == 200 && editor.Flatten().PixelHeight == 400);
                 var rotated = Pixels(editor.Flatten()); editor.Undo(); editor.Redo(); Assert(rotated.SequenceEqual(Pixels(editor.Flatten())));
                 editor.SelectTool("橡皮擦"); editor.BeginStroke(new Point(100, 100)); editor.EndStroke(new Point(105, 100)); editor.Undo(); Assert(rotated.SequenceEqual(Pixels(editor.Flatten())));
-            } finally { for (int i = 0; i < 35; i++) editor.Undo(); editor.Close(); }
+            } finally { editor.CloseWithoutPrompt(); }
+        });
+
+        // The standalone object/transform harnesses do not initialize the app services.
+        if (app.Line == null || app.Store == null) return;
+        test("edit reuses a minimized editor for the same normalized path", () => {
+            var editor = Create();
+            try {
+                editor.WindowState = WindowState.Minimized;
+                app.Edit(new Photo { Path = Path.Combine(Path.GetDirectoryName(photo.Path)!, ".", Path.GetFileName(photo.Path).ToUpperInvariant()) });
+                Assert(app.Windows.OfType<EditorWindow>().Single() == editor && editor.WindowState == WindowState.Normal);
+            } finally { editor.CloseWithoutPrompt(); }
+        });
+        test("cancelled editor close blocks tray exit and update without duplicate prompts", () => {
+            var editor = Create();
+            try {
+                int prompts = 0;
+                var shutdown = false;
+                editor.Rotate();
+                editor.ConfirmDiscard = () => { prompts++; return MessageBoxResult.Cancel; };
+                var exit = app.ExitAfterPendingWork(() => shutdown = true);
+                Assert(exit.IsCompletedSuccessfully && !exit.Result && !shutdown && !app.WorkBlocked && prompts == 1);
+                var update = app.ApplyPreparedUpdateCore(() => throw new Exception("Update launched"), () => shutdown = true);
+                Assert(update.IsCompletedSuccessfully && !update.Result && !shutdown && !app.WorkBlocked && prompts == 2);
+                Assert(editor.IsDirty && app.Windows.OfType<EditorWindow>().Contains(editor));
+            } finally { editor.CloseWithoutPrompt(); }
+        });
+        foreach (var modified in new[] { false, true })
+        test(modified ? "externally changed inbox image protects replacement on cancel and copy" : "external image save offers cancel and copy to inbox", () => {
+            Directory.CreateDirectory(Settings.Inbox);
+            var path = Path.Combine(modified ? Settings.Inbox : Settings.Root, "protected.png");
+            File.Copy(photo.Path, path, true);
+            var editor = new EditorWindow(app, new Photo { Path = path });
+            try {
+                editor.Rotate();
+                if (modified) MediaTools.SavePng(MediaTools.VideoPlaceholder(), path);
+                var before = File.ReadAllBytes(path);
+                var count = app.Store.Collection.Count;
+                int prompts = 0;
+                editor.ConfirmDiscard = () => MessageBoxResult.Yes;
+                editor.ConfirmSaveTarget = changed => {
+                    Assert(changed == modified);
+                    return ++prompts == 1 ? SaveTargetDecision.Cancel : SaveTargetDecision.SaveCopy;
+                };
+                editor.Close();
+                Assert(prompts == 1 && editor.IsDirty && !editor.IsSaving && app.Store.Collection.Count == count);
+                Assert(before.SequenceEqual(File.ReadAllBytes(path)));
+                var drain = app.CloseEditorsBeforeShutdown();
+                Assert(editor.IsSaving && editor.PendingSaveTask != null && !drain.IsCompleted);
+                var frame = new DispatcherFrame();
+                var wait = drain.WaitAsync(TimeSpan.FromSeconds(10));
+                wait.GetAwaiter().OnCompleted(() => frame.Continue = false);
+                Dispatcher.PushFrame(frame);
+                Assert(wait.GetAwaiter().GetResult() && prompts == 2 && !editor.IsDirty && !editor.IsSaving);
+                Assert(before.SequenceEqual(File.ReadAllBytes(path)) && app.Store.Collection.Count == count + 1);
+                var copy = app.Store.Collection[^1];
+                Assert(copy.InInbox && Path.GetFileName(copy.Path).StartsWith("protected edited"));
+                Assert(MediaTools.LoadImage(copy.Path).PixelWidth == MediaTools.LoadImage(photo.Path).PixelHeight);
+            } finally { if (app.Windows.OfType<EditorWindow>().Contains(editor)) editor.CloseWithoutPrompt(); }
         });
     }
 }

@@ -30,6 +30,10 @@ internal static class VideoAnnotationChecks
                     var surface = window.AnnotationSurface;
                     var undo = Children<Button>(window).Single(b => (b.ToolTip as string)?.StartsWith("撤销") == true);
                     var redo = Children<Button>(window).Single(b => (b.ToolTip as string)?.StartsWith("重做") == true);
+                    await Test("both video save buttons advertise overwrite and copy shortcuts", () => {
+                        Assert(Children<Button>(window).Count(b => Equals(b.ToolTip, "覆盖保存 · Ctrl + S / 另存副本 · Ctrl + Shift + S")) == 2, "Missing save shortcut hint");
+                        return Task.CompletedTask;
+                    });
                     await Test("text creates a timed element and undo restores video document",() => {
                         var text = surface.AddText(new Point(80,60),"中文标注\n第二行");
                         Assert(surface.Elements.Count == 1 && text.Time.Start == 0 && text.Time.End == 3,"Wrong default time");
@@ -115,10 +119,8 @@ internal static class VideoAnnotationChecks
                         surface.BeginStroke(new(170,140)); surface.EndStroke(new(190,160));
                         Assert(surface.Elements.Count==1,"Interior drag drew another rectangle"); Assert(Math.Abs(surface.Elements.Single().Bounds.X-original.Bounds.X-20)<.001,"Interior drag did not move object"); return Task.CompletedTask;
                     });
-                    async Task Export(string path,IReadOnlyList<VideoAnnotation> elements,System.Threading.CancellationToken cancel=default,IProgress<double>? progress=null) {
-                        var type=typeof(TrimWindow).Assembly.GetType("Liangtu.VideoAnnotationExporter") ?? throw new Exception("Timed annotations are not exported");
-                        await (Task)type.GetMethod("Export")!.Invoke(null,new object?[]{path,new VideoSelection(1,3),elements,640,360,cancel,progress})!;
-                    }
+                    Task Export(string path,IReadOnlyList<VideoAnnotation> elements,System.Threading.CancellationToken cancel=default,IProgress<double>? progress=null) =>
+                        VideoAnnotationExporter.Export(path,new(1,3),elements,640,360,cancel,progress);
                     var annotationId=Guid.NewGuid();
                     var shape=new VideoAnnotation(annotationId,new VideoElementTime(1.5,2.5),"矩形",Shape:new ShapeAnnotation(annotationId,new RectangleGeometry(new Rect(50,50,140,100)),Colors.Red,8,1,false));
                     await Test("export clips source time and burns shape only inside its interval",async () => {
@@ -133,9 +135,36 @@ internal static class VideoAnnotationChecks
                         var info=System.Text.Encoding.UTF8.GetString(await Ffmpeg("-i",path,"-map","0:a:0","-f","null","pipe:1"));
                         Assert(!before.SequenceEqual(await File.ReadAllBytesAsync(path)),"Export did not replace successful result");
                     });
+                    await Test("a locked export asset cannot turn a completed replacement into failure", async () => {
+                        var path = Path.Combine(Settings.Root, "locked-cleanup.mp4");
+                        File.Copy(args[1], path, true);
+                        var before = await File.ReadAllBytesAsync(path);
+                        FileStream? locked = null;
+                        VideoAnnotationExporter.BeforeCleanupForTest = directory => {
+                            locked = File.Open(Path.Combine(directory, "a0000.png"), FileMode.Open, FileAccess.Read, FileShare.None);
+                        };
+                        try {
+                            await Export(path, new[] { shape });
+                            Assert(locked != null && File.Exists(locked.Name), "Cleanup did not encounter a locked asset");
+                            Assert(!before.SequenceEqual(await File.ReadAllBytesAsync(path)), "Replacement did not complete");
+                            Assert(Directory.GetFiles(Path.GetDirectoryName(locked!.Name)!).Length == 1, "Cleanup stopped at the locked asset");
+                        } finally {
+                            VideoAnnotationExporter.BeforeCleanupForTest = null;
+                            if (locked != null) {
+                                var asset = locked.Name;
+                                locked.Dispose();
+                                File.Delete(asset);
+                                Directory.Delete(Path.GetDirectoryName(asset)!);
+                            }
+                        }
+                    });
                     await Test("failed and cancelled exports preserve source bytes and remove temporary files",async () => {
                         var path=Path.Combine(Settings.Root,"bad-export.mp4"); var bytes=new byte[]{1,2,3,4}; await File.WriteAllBytesAsync(path,bytes);
-                        try { await Export(path,new[]{shape}); throw new Exception("Damaged media accepted"); } catch(System.IO.IOException) { }
+                        var cleanupError = new UnauthorizedAccessException("Simulated cleanup denial");
+                        VideoAnnotationExporter.BeforeCleanupForTest = _ => throw cleanupError;
+                        try { await Export(path,new[]{shape}); throw new Exception("Damaged media accepted"); }
+                        catch (IOException) { }
+                        finally { VideoAnnotationExporter.BeforeCleanupForTest = null; }
                         Assert(bytes.SequenceEqual(await File.ReadAllBytesAsync(path)),"Failed export overwrote source");
                         using var cancel=new System.Threading.CancellationTokenSource(); cancel.Cancel();
                         try { await Export(path,new[]{shape},cancel.Token); throw new Exception("Cancelled export accepted"); } catch(OperationCanceledException) { }
@@ -158,11 +187,70 @@ internal static class VideoAnnotationChecks
                         try { await Export(path,new[]{shape},cancel.Token,new ImmediateProgress(_=>{received=true;cancel.Cancel();})); throw new Exception("Running export ignored cancellation"); } catch(OperationCanceledException) { }
                         Assert(received,"Encoder did not publish progress"); Assert(bytes.SequenceEqual(await File.ReadAllBytesAsync(path)),"Running cancellation changed original");
                     });
-                    async Task WithSaveWindow(string name,Func<TrimWindow,Task> body) {
-                        var path=Path.Combine(Settings.Root,name+".mp4"); File.Copy(args[1],path,true); var edit=new TrimWindow(app,new Photo{Path=path,Image=photo.Image}); edit.Show();
-                        try { for(int i=0;i<100 && !edit.Playback.Ready;i++) await Task.Delay(50); Assert(edit.Playback.Ready,"Save window did not load"); edit.AnnotationSurface.AddText(new(20,20),"待保存文字"); await body(edit); }
-                        finally { for(int i=0;i<100 && edit.IsVisible && !edit.Playback.Ready;i++) await Task.Delay(50); edit.Close(); }
+                    async Task WithSaveWindow(string name,Func<TrimWindow,Task> body, bool annotated = true) {
+                        var path=Path.Combine(Settings.Root,name+".mp4"); File.Copy(args[1],path,true);
+                        var edit=new TrimWindow(app,new Photo{Path=path,Image=photo.Image}) { ConfirmSaveTarget = _ => SaveTargetDecision.Overwrite }; edit.Show();
+                        try {
+                            for(int i=0;i<100 && !edit.Playback.Ready;i++) await Task.Delay(50);
+                            Assert(edit.Playback.Ready,"Save window did not load");
+                            if (annotated) edit.AnnotationSurface.AddText(new(20,20),"待保存文字");
+                            await body(edit);
+                        }
+                        finally { if (edit.PendingSaveTask is Task pending) await pending; if (edit.IsVisible) edit.CloseWithoutPrompt(); }
                     }
+                    void PressSave(TrimWindow edit, bool copy = false) {
+                        // Only change this UI thread's key state for the synchronous routed event.
+                        var saved = new byte[256];
+                        Assert(GetKeyboardState(saved), "Cannot read keyboard state");
+                        try {
+                            var keys = new byte[256];
+                            keys[KeyInterop.VirtualKeyFromKey(Key.LeftCtrl)] = keys[0x11] = 0x80;
+                            if (copy) keys[KeyInterop.VirtualKeyFromKey(Key.LeftShift)] = keys[0x10] = 0x80;
+                            var modifiers = copy ? ModifierKeys.Control | ModifierKeys.Shift : ModifierKeys.Control;
+                            Assert(SetKeyboardState(keys) && Keyboard.Modifiers == modifiers, "Cannot simulate modifiers");
+                            var key = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(edit)!, Environment.TickCount, Key.S) { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+                            ((UIElement)edit.Content).RaiseEvent(key);
+                            Assert(key.Handled, "Save shortcut ignored");
+                        } finally { Assert(SetKeyboardState(saved), "Cannot restore keyboard state"); }
+                    }
+                    await Test("Ctrl+S closes an untouched video without export or source changes", async () => {
+                        await WithSaveWindow("untouched", async edit => {
+                            var bytes = await File.ReadAllBytesAsync(edit.PhotoPath);
+                            var stamp = File.GetLastWriteTimeUtc(edit.PhotoPath);
+                            bool prompted = false;
+                            edit.ConfirmSaveTarget = _ => { prompted = true; return SaveTargetDecision.Cancel; };
+                            Assert(!edit.HasPendingSelection, "Expected a clean timeline");
+                            PressSave(edit);
+                            Assert(!prompted && !edit.IsVisible && !edit.IsSaving && edit.PendingSaveTask == null, "Clean save requested an export");
+                            Assert(stamp == File.GetLastWriteTimeUtc(edit.PhotoPath) && bytes.SequenceEqual(await File.ReadAllBytesAsync(edit.PhotoPath)), "Original video changed");
+                        }, annotated: false);
+                    });
+                    await Test("Ctrl+Shift+S exports an untouched video to a separate copy", async () => {
+                        await WithSaveWindow("untouched-copy", async edit => {
+                            var count = app.Store.Collection.Count;
+                            var stamp = File.GetLastWriteTimeUtc(edit.PhotoPath);
+                            var bytes = await File.ReadAllBytesAsync(edit.PhotoPath);
+                            PressSave(edit, copy: true);
+                            await (edit.PendingSaveTask ?? throw new Exception("No copy started"));
+                            Assert(!edit.IsVisible && app.Store.Collection.Count == count + 1, "Copy was not collected");
+                            var copy = app.Store.Collection[^1];
+                            Assert(copy.InInbox && copy.Path != edit.PhotoPath && File.Exists(copy.Path), "Separate file missing");
+                            Assert(stamp == File.GetLastWriteTimeUtc(edit.PhotoPath) && bytes.SequenceEqual(await File.ReadAllBytesAsync(edit.PhotoPath)), "Copy changed original");
+                        }, annotated: false);
+                    });
+                    await Test("invalid trim end survives focus loss and blocks save without committing start", async () => {
+                        await WithSaveWindow("invalid-end", edit => {
+                            var start = Children<TextBox>(edit).Single(x => (x.ToolTip as string)?.StartsWith("开始时间") == true);
+                            var end = Children<TextBox>(edit).Single(x => (x.ToolTip as string)?.StartsWith("结束时间") == true);
+                            var save = Children<Button>(edit).Single(x => Equals(x.Content, "保存片段"));
+                            end.Focus(); start.Text = "1.5"; end.Text = "invalid"; save.Focus();
+                            save.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                            Assert(edit.IsVisible && edit.Playback.Ready && !edit.IsSaving && edit.PendingSaveTask == null, "Invalid trim started saving");
+                            Assert(end.Text == "invalid" && end.BorderBrush == Brushes.IndianRed && edit.Timeline.Range.Start == 0, "Input lost or range partially committed");
+                            Assert(Children<TextBlock>(edit).Any(t => t.Text.Contains("有效的结束时间")), "No trim end error");
+                            return Task.CompletedTask;
+                        });
+                    });
                     await Test("invalid element time blocks saving before media closes",async () => {
                         await WithSaveWindow("invalid-time",async edit=> {
                             var box=Children<TextBox>(edit).Single(x=>Equals(x.ToolTip,"元素出现时间")); box.Text="invalid";
@@ -195,12 +283,58 @@ internal static class VideoAnnotationChecks
                         Assert(surface.PixelHeight*surface.Zoom>=100,$"Fitted video became too small: {surface.PixelHeight*surface.Zoom:F1} DIP");
                         var root=(FrameworkElement)window.Content; var bmp=new RenderTargetBitmap((int)root.ActualWidth,(int)root.ActualHeight,96,96,PixelFormats.Pbgra32); bmp.Render(root); MediaTools.SavePng(bmp,Path.Combine(Settings.Root,"annotated-compact.png"));
                     });
-                } finally { window.Close(); }
+                    await Test("video close asks once per attempt and respects cancel and discard", () => {
+                        window.Timeline.SetStart(1);
+                        int prompts = 0;
+                        window.ConfirmDiscard = () => ++prompts == 1 ? MessageBoxResult.Cancel : MessageBoxResult.No;
+                        window.Close();
+                        Assert(window.IsVisible && window.HasPendingSelection && prompts == 1, "Cancel lost edits");
+                        window.Close();
+                        Assert(!window.IsVisible && prompts == 2, "Discard did not close");
+                        return Task.CompletedTask;
+                    });
+                    await Test("video save on shutdown supports cancel and a separate annotated copy", async () => {
+                        await WithSaveWindow("save-copy", async edit => {
+                            var before = await File.ReadAllBytesAsync(edit.PhotoPath);
+                            var count = app.Store.Collection.Count;
+                            int prompts = 0;
+                            edit.ConfirmDiscard = () => { prompts++; return MessageBoxResult.Yes; };
+                            edit.ConfirmSaveTarget = modified => {
+                                Assert(!modified, "Unmodified external file reported as changed");
+                                return prompts == 1 ? SaveTargetDecision.Cancel : SaveTargetDecision.SaveCopy;
+                            };
+                            edit.Timeline.SetEnd(2);
+                            Assert(!await app.CloseEditorsBeforeShutdown() && edit.IsVisible && !edit.IsSaving, "Cancelled save allowed shutdown");
+                            var drain = app.CloseEditorsBeforeShutdown();
+                            Assert(edit.IsSaving && edit.PendingSaveTask != null && !drain.IsCompleted, "Shutdown did not wait for save");
+                            Assert(await drain && prompts == 2 && !edit.IsVisible, "Save prompted twice or left window open");
+                            Assert(before.SequenceEqual(await File.ReadAllBytesAsync(edit.PhotoPath)), "Video copy changed source");
+                            Assert(app.Store.Collection.Count == count + 1 && app.Store.Collection[^1].InInbox && File.Exists(app.Store.Collection[^1].Path), "Video copy was not collected");
+                        });
+                    });
+                    await Test("shutdown waits for a running trim-only copy without cancelling it", async () => {
+                        await WithSaveWindow("trim-copy", async edit => {
+                            edit.AnnotationSurface.SetElements(Array.Empty<VideoAnnotation>());
+                            edit.Timeline.SetEnd(2);
+                            edit.ConfirmSaveTarget = _ => SaveTargetDecision.SaveCopy;
+                            var before = await File.ReadAllBytesAsync(edit.PhotoPath);
+                            Children<Button>(edit).Single(x => Equals(x.Content, "保存片段")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                            Assert(edit.IsSaving && await app.CloseEditorsBeforeShutdown(), "Running trim was cancelled");
+                            Assert(before.SequenceEqual(await File.ReadAllBytesAsync(edit.PhotoPath)), "Trim copy changed source");
+                            var copy = app.Store.Collection[^1];
+                            Assert(copy.InInbox && Path.GetFileName(copy.Path).StartsWith("trim-copy trimmed") && File.Exists(copy.Path), "Missing trim copy");
+                        });
+                    });
+                } finally { if (window.IsVisible) window.CloseWithoutPrompt(); }
             } catch (Exception ex) { log.Add("FAIL " + ex); }
             File.WriteAllLines(Path.Combine(Settings.Root, "results.txt"), log); app.Shutdown(log.Any(x => x.StartsWith("FAIL")) ? 1 : 0);
         };
         return app.Run();
     }
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern bool GetKeyboardState([System.Runtime.InteropServices.Out] byte[] keys);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern bool SetKeyboardState(byte[] keys);
     static IEnumerable<T> Children<T>(DependencyObject node) where T:DependencyObject { if(node is T item) yield return item; for(int i=0;i<VisualTreeHelper.GetChildrenCount(node);i++) foreach(var child in Children<T>(VisualTreeHelper.GetChild(node,i))) yield return child; }
     static async Task<byte[]> Ffmpeg(params string[] args) {
         var psi=new System.Diagnostics.ProcessStartInfo(MediaTools.Ffmpeg ?? throw new Exception("FFmpeg unavailable")){UseShellExecute=false,CreateNoWindow=true,RedirectStandardError=true,RedirectStandardOutput=true};

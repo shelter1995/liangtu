@@ -6,8 +6,14 @@ public sealed class GlassBorder : Border
 {
     internal int ArtVariant { get; set; }
     static readonly List<WeakReference<GlassBorder>> instances = new();
+    static int registrations;
     public GlassBorder()
     {
+        if (++registrations == 32)
+        {
+            instances.RemoveAll(static entry => !entry.TryGetTarget(out _));
+            registrations = 0;
+        }
         instances.Add(new(this));
         Background = Brushes.Transparent;
     }

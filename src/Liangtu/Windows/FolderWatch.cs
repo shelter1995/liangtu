@@ -6,6 +6,7 @@ public sealed class FolderWatch : IDisposable
     readonly Dispatcher dispatcher;
     readonly List<FileSystemWatcher> watchers = new();
     readonly Dictionary<string, int> generations = new(StringComparer.OrdinalIgnoreCase);
+    readonly Dictionary<string, object> rescans = new(StringComparer.OrdinalIgnoreCase);
     List<string> targets = new();
     int lifecycle;
     public FolderWatch(Store store, Settings settings)
@@ -34,6 +35,7 @@ public sealed class FolderWatch : IDisposable
     {
         Dispose();
         targets = new[] { Settings.Inbox }.Concat(settings.HandleScreenshots ? ScreenshotFolders() : Array.Empty<string>()).Concat(settings.ExtraFolders).Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var version = lifecycle;
         foreach (var target in targets)
         {
             var root = target;
@@ -43,17 +45,48 @@ public sealed class FolderWatch : IDisposable
                 continue;
             try
             {
-                var watcher = new FileSystemWatcher(root) { NotifyFilter = NotifyFilters.DirectoryName | NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size, IncludeSubdirectories = !string.Equals(root, target, StringComparison.OrdinalIgnoreCase) };
+                var watcher = new FileSystemWatcher(root) { InternalBufferSize = 32768, NotifyFilter = NotifyFilters.DirectoryName | NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size, IncludeSubdirectories = !string.Equals(root, target, StringComparison.OrdinalIgnoreCase) };
                 watcher.Created += (_, e) => Discover(e.FullPath);
                 watcher.Changed += (_, e) => Queue(e.FullPath);
                 watcher.Renamed += (_, e) => { Discover(e.FullPath); dispatcher.BeginInvoke(() => store.Prune()); };
                 watcher.Deleted += (_, _) => dispatcher.BeginInvoke(() => store.Prune());
-                watcher.Error += (_, e) => Settings.Log("File watcher " + e.GetException().Message);
+                watcher.Error += (_, e) => {
+                    Settings.Log("File watcher " + e.GetException().Message);
+                    ScheduleRescan(target, version);
+                };
                 watcher.EnableRaisingEvents = true;
                 watchers.Add(watcher);
             }
             catch (Exception e) { Settings.Log("Watch " + e.Message); }
         }
+    }
+    internal void TriggerOverflowRescanForTest(string folder) => ScheduleRescan(Path.GetFullPath(folder), lifecycle);
+    void ScheduleRescan(string target, int version)
+    {
+        dispatcher.BeginInvoke(async () => {
+            if (version != lifecycle || !targets.Contains(target, StringComparer.OrdinalIgnoreCase)) return;
+            var request = new object();
+            rescans[target] = request;
+            bool Current() => version == lifecycle && rescans.GetValueOrDefault(target) == request;
+            await Task.Delay(500);
+            if (!Current()) return;
+            try {
+                var files = await Task.Run(() => Directory.EnumerateFiles(target).Where(FileRules.IsMedia).ToArray());
+                if (!Current()) return;
+                var known = store.Collection.Select(p => p.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                foreach (var file in files)
+                    if (!known.Contains(file)) Queue(file);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) {
+                Settings.Log("File watcher rescan " + e.Message);
+            }
+            finally {
+                if (Current()) {
+                    rescans.Remove(target);
+                    store.Prune();
+                }
+            }
+        });
     }
     void Discover(string path)
     {
@@ -120,5 +153,6 @@ public sealed class FolderWatch : IDisposable
             w.Dispose();
         watchers.Clear();
         generations.Clear();
+        rescans.Clear();
     }
 }

@@ -98,7 +98,9 @@ public sealed partial class TrimWindow
         try {
             inkSample.Background = new SolidColorBrush(annotations.Ink); fontChoice.SelectedItem = annotations.TextFont; sizeChoice.Text = annotations.TextSize.ToString(CultureInfo.InvariantCulture); boldChoice.IsChecked = annotations.Bold; italicChoice.IsChecked = annotations.Italic; widthSlider.Value = annotations.StrokeWidth;deleteTextChoice.IsEnabled=annotations.Selected?.Text!=null;
             foreach(var (color,button) in videoSwatches)button.IsChecked=color==annotations.Ink;
-            var text = annotations.IsEditingText || annotations.Selected?.Text != null || annotations.Tool == "文字"; fontProperties.Visibility = text ? Visibility.Visible : Visibility.Collapsed; strokeProperties.Visibility = text ? Visibility.Collapsed : Visibility.Visible;
+            var text = annotations.Selected is { } selected ? selected.Text != null : annotations.Tool == "文字";
+            fontProperties.Visibility = text ? Visibility.Visible : Visibility.Collapsed;
+            strokeProperties.Visibility = text ? Visibility.Collapsed : Visibility.Visible;
         } finally { syncingProperties = false; }
     }
     void SelectVideoTool(string tool)
@@ -134,7 +136,7 @@ public sealed partial class TrimWindow
             if (e.Key == Key.Escape && annotations.IsEditingText) { annotations.CommitText(); e.Handled = true; return true; }
             return false;
         }
-        if (e.OriginalSource is ComboBox or ToggleButton || saving) return false;
+        if (e.OriginalSource is ComboBox or ToggleButton and not RadioButton || saving) return false;
         var mods = Keyboard.Modifiers;
         if (e.Key == Key.Escape && annotations.IsGesturing) annotations.CancelGesture();
         else if (e.Key == Key.Escape && annotations.SelectedId != null) annotations.ClearSelection();
@@ -143,7 +145,12 @@ public sealed partial class TrimWindow
         else if (e.Key == Key.C && mods == ModifierKeys.Control) annotations.CopySelected();
         else if (e.Key == Key.V && mods == ModifierKeys.Control) annotations.Paste();
         else if(e.Key==Key.Q&&mods==ModifierKeys.None)SelectVideoTool("选择");
-        else if (e.Key is Key.Left or Key.Right or Key.Up or Key.Down && annotations.SelectedId != null && !elementTrack.IsKeyboardFocusWithin && mods is ModifierKeys.None or ModifierKeys.Shift) { double step = mods == ModifierKeys.Shift ? 10 : 1; annotations.Nudge(new Vector(e.Key == Key.Left ? -step : e.Key == Key.Right ? step : 0,e.Key == Key.Up ? -step : e.Key == Key.Down ? step : 0)); }
+        else if (e.Key is Key.Left or Key.Right or Key.Up or Key.Down && annotations.SelectedId != null
+            && e.OriginalSource is not TimelineThumb && !timeline.IsKeyboardFocusWithin && !elementTrack.IsKeyboardFocusWithin
+            && mods is ModifierKeys.None or ModifierKeys.Shift) {
+            double step = mods == ModifierKeys.Shift ? 10 : 1;
+            annotations.Nudge(new Vector(e.Key == Key.Left ? -step : e.Key == Key.Right ? step : 0,e.Key == Key.Up ? -step : e.Key == Key.Down ? step : 0));
+        }
         else if (e.Key == Key.F && mods == ModifierKeys.None || e.Key is Key.D0 or Key.NumPad0 && mods == ModifierKeys.Control) annotations.Fit();
         else if (mods == ModifierKeys.None && annotationKeys.TryGetValue(e.Key,out var button)) button.IsChecked = true;
         else return false;

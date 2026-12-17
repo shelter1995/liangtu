@@ -1,9 +1,13 @@
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 namespace Liangtu;
+internal enum FilePresence { Available, Deleted, Offline }
+public enum CopyOutcome { Published, Cancelled, Superseded }
+
 public sealed class Photo : System.ComponentModel.INotifyPropertyChanged
 {
     public string Path { get; init; } = "";
+    public bool Offline { get; internal set; }
     BitmapSource image = null!;
     public BitmapSource Image { get => image; set { image = value; ThumbnailWidth = value.PixelWidth; ThumbnailHeight = value.PixelHeight; PropertyChanged?.Invoke(this, new(nameof(Image))); } }
     internal int ThumbnailWidth { get; private set; } = 32;
@@ -46,9 +50,46 @@ public sealed class Photo : System.ComponentModel.INotifyPropertyChanged
 }
 public sealed class Store
 {
+    internal const long MaxImageBytes = 64L * 1024 * 1024;
+    internal static bool ExceedsImageByteLimit(string path) => File.Exists(path) && new FileInfo(path).Length > MaxImageBytes;
+    internal static FilePresence ProbeFile(string path, IReadOnlyList<string> extraFolders)
+    {
+        var full = Path.GetFullPath(path);
+        if (File.Exists(full)) return FilePresence.Available;
+
+        // File.Exists also returns false on access errors. Only prune a confirmed absence.
+        try
+        {
+            var root = Path.GetPathRoot(full);
+            var drive = root is { Length: >= 2 } && root[1] == ':' ? new DriveInfo(root) : null;
+            bool RootUnavailable() => (!string.IsNullOrEmpty(root) && !Directory.Exists(root)) || drive?.IsReady == false;
+            if (RootUnavailable()) return FilePresence.Offline;
+            foreach (var folder in extraFolders)
+                if (!string.IsNullOrWhiteSpace(folder) && FileRules.IsInside(full, folder) && !Directory.Exists(folder))
+                    return FilePresence.Offline;
+
+            try
+            {
+                var attributes = File.GetAttributes(full);
+                return attributes.HasFlag(FileAttributes.Directory) ? FilePresence.Deleted : FilePresence.Available;
+            }
+            catch (FileNotFoundException) { return FilePresence.Deleted; }
+            catch (DirectoryNotFoundException)
+            {
+                if (!FileRules.IsInside(full, Settings.Inbox) &&
+                    (RootUnavailable() || root?.StartsWith(@"\\", StringComparison.Ordinal) == true ||
+                     drive?.DriveType is DriveType.Removable or DriveType.Network))
+                    return FilePresence.Offline;
+                return FilePresence.Deleted;
+            }
+        }
+        catch (UnauthorizedAccessException) { return FilePresence.Offline; }
+        catch (IOException) { return FilePresence.Offline; }
+    }
     readonly Settings settings; readonly HashSet<string> loading = new(StringComparer.OrdinalIgnoreCase);
     readonly ClipboardWriter clipboardWriter;
     readonly Action<string> recycleFile;
+    readonly Func<string, FilePresence> probeFile;
     readonly Dictionary<Photo, Task> thumbnailLoads = new();
     readonly ThumbnailCache thumbnails;
     static BitmapSource? placeholder;
@@ -90,12 +131,13 @@ public sealed class Store
     public event Action<string>? Error;
     public int Capacity { get; set; } = 9;
     public Store(Settings settings) : this(settings, new ClipboardWriter()) { }
-    internal Store(Settings settings, ClipboardWriter clipboardWriter, Action<string>? recycleFile = null)
+    internal Store(Settings settings, ClipboardWriter clipboardWriter, Action<string>? recycleFile = null, Func<string, FilePresence>? probeFile = null)
     {
         this.settings = settings;
         thumbnails = new ThumbnailCache(photo => Items.Contains(photo), Placeholder);
         this.clipboardWriter = clipboardWriter;
         this.recycleFile = recycleFile ?? WindowsRecycle.Send;
+        this.probeFile = probeFile ?? (p => ProbeFile(p, settings.ExtraFolders));
     }
     public async Task Restore()
     {
@@ -113,15 +155,19 @@ public sealed class Store
         {
             try {
                 var full = Path.GetFullPath(path);
-                if (File.Exists(full) && FileRules.IsMedia(full) && known.Add(full))
-                    Collection.Add(new Photo { Path = full, Image = Placeholder, NeedsThumbnail = true });
+                if (!FileRules.IsMedia(full) || !known.Add(full)) continue;
+                var presence = probeFile(full);
+                if (presence != FilePresence.Deleted)
+                    Collection.Add(new Photo { Path = full, Image = Placeholder, NeedsThumbnail = true, Offline = presence == FilePresence.Offline });
             } catch (Exception e) { Settings.Log("Restore path " + e.Message); }
         }
         Items.Clear();
         foreach (var path in mounted)
         {
             var photo = Collection.FirstOrDefault(p => string.Equals(p.Path, path, StringComparison.OrdinalIgnoreCase));
-            if (photo != null && !Items.Contains(photo)) { photo.MountRevision++; Items.Add(photo); await EnsureThumbnail(photo, notify: false); }
+            if (photo == null || Items.Contains(photo)) continue;
+            photo.MountRevision++; Items.Add(photo);
+            if (!photo.Offline) await EnsureThumbnail(photo, notify: false);
         }
         settings.CollectionRevision = 1;
         Persist();
@@ -138,7 +184,7 @@ public sealed class Store
         {
             if (!File.Exists(path))
                 return null;
-            if (!MediaTools.IsVideo(path) && new FileInfo(path).Length > 64L * 1024 * 1024)
+            if (!MediaTools.IsVideo(path) && new FileInfo(path).Length > MaxImageBytes)
                 return null;
             var image = await MediaTools.Thumbnail(path);
             // Windows can publish the same capture through the clipboard and disk.
@@ -203,7 +249,7 @@ public sealed class Store
     }
     public Task EnsureThumbnail(Photo photo, bool notify = true)
     {
-        if (!Collection.Contains(photo)) return Task.CompletedTask;
+        if (photo.Offline || !Collection.Contains(photo)) return Task.CompletedTask;
         if (!photo.NeedsThumbnail) { thumbnails.Touch(photo); return Task.CompletedTask; }
         if (thumbnailLoads.TryGetValue(photo, out var loadingTask)) return loadingTask;
         if (DateTime.UtcNow - photo.ThumbnailAttempt < TimeSpan.FromSeconds(3)) return Task.CompletedTask;
@@ -228,33 +274,114 @@ public sealed class Store
     internal IDisposable RetainThumbnail(Photo photo) => thumbnails.Retain(photo);
     public void Prune()
     {
-        var missing = Collection.Concat(Items).Distinct().Where(p => !File.Exists(p.Path)).ToArray();
-        foreach (var photo in missing)
+        var removed = false;
+        foreach (var photo in Collection.Concat(Items).Distinct().ToArray())
         {
-            Collection.Remove(photo); thumbnails.Forget(photo); TakeDown(photo, quiet: true);
+            switch (probeFile(photo.Path))
+            {
+                case FilePresence.Deleted:
+                    Collection.Remove(photo); thumbnails.Forget(photo); TakeDown(photo, quiet: true);
+                    removed = true;
+                    break;
+                case FilePresence.Offline:
+                    photo.Offline = true;
+                    break;
+                case FilePresence.Available when photo.Offline:
+                    MarkAvailable(photo);
+                    _ = EnsureThumbnail(photo);
+                    break;
+            }
         }
-        if (missing.Length > 0) { Persist(); Changed?.Invoke(null); }
+        if (removed) { Persist(); Changed?.Invoke(null); }
+    }
+    static void MarkAvailable(Photo photo)
+    {
+        photo.Offline = false;
+        photo.NeedsThumbnail = true;
+        photo.ThumbnailAttempt = default;
     }
     public void Mount(Photo photo, Rect? origin = null)
     {
-        if (!Collection.Contains(photo) || Items.Contains(photo) || !File.Exists(photo.Path)) return;
-        photo.Origin = origin;
-        photo.ArrivalPending = true;
-        photo.ArrivalStarted = false;
-        Hanging?.Invoke(photo); photo.MountRevision++; Items.Add(photo);
+        if (!TryMount(photo, origin)) return;
         _ = EnsureThumbnail(photo);
         if (Items.Count > Math.Max(Capacity, settings.Keep)) LetGo(Items[0]);
         Persist(); Changed?.Invoke(photo); Added?.Invoke(photo);
     }
+    bool TryMount(Photo photo, Rect? origin, bool prepareLine = true)
+    {
+        if (!Collection.Contains(photo) || Items.Contains(photo) || probeFile(photo.Path) != FilePresence.Available) return false;
+        if (photo.Offline) MarkAvailable(photo);
+        photo.Origin = origin;
+        photo.ArrivalPending = true;
+        photo.ArrivalStarted = false;
+        if (prepareLine) Hanging?.Invoke(photo);
+        photo.MountRevision++;
+        Items.Add(photo);
+        return true;
+    }
     public void TakeDown(Photo p, bool quiet = false)
     {
-        if (!Items.Contains(p))
-            return;
+        if (!RemoveFromLine(p, quiet)) return;
+        Persist();
+        Changed?.Invoke(null);
+    }
+    bool RemoveFromLine(Photo p, bool quiet)
+    {
+        if (!Items.Contains(p)) return false;
         Removing?.Invoke(p, quiet);
         Items.Remove(p);
         thumbnails.Trim();
-        Persist();
-        Changed?.Invoke(null);
+        return true;
+    }
+    // Keep pending changes local to the caller. Modal confirmation can pump
+    // unrelated dispatcher work, which must still persist independently.
+    internal sealed class Batch(Store store) : IDisposable
+    {
+        bool dirty;
+        Photo? lastMounted;
+        public bool Mount(Photo p, Rect? origin)
+        {
+            // All basket arrivals share one origin, monitor and scroll reset.
+            if (!store.TryMount(p, origin, prepareLine: lastMounted == null)) return false;
+            dirty = true;
+            lastMounted = p;
+            if (store.Items.Count > Math.Max(store.Capacity, store.settings.Keep))
+                store.RemoveFromLine(store.Items[0], quiet: true);
+            return true;
+        }
+        public void TakeDown(Photo p, bool quiet)
+        {
+            if (store.RemoveFromLine(p, quiet || dirty)) dirty = true;
+        }
+        public bool Trash(Photo p)
+        {
+            if (!store.TryTrash(p, quiet: false)) return false;
+            dirty = true;
+            return true;
+        }
+        public void Dispose()
+        {
+            if (!dirty) return;
+            dirty = false;
+            store.Persist();
+            store.Changed?.Invoke(null);
+            if (lastMounted != null) store.Added?.Invoke(lastMounted);
+        }
+    }
+    public void TakeDownRange(IEnumerable<Photo> photos, bool quiet = false)
+    {
+        using var batch = new Batch(this);
+        foreach (var p in photos.ToArray()) batch.TakeDown(p, quiet);
+    }
+    public Task MountRange(IEnumerable<Photo> photos, Rect? origin = null)
+    {
+        using var batch = new Batch(this);
+        var added = new List<Photo>();
+        foreach (var p in photos.Distinct().ToArray())
+            if (batch.Mount(p, origin)) added.Add(p);
+        // Only decode survivors. Image bindings update directly, and the caller
+        // can lay out the line once after all deferred sizes are available.
+        return Task.WhenAll(added.Where(Items.Contains).Select(p => EnsureThumbnail(p, notify: false)));
     }
     public bool Discard(Photo p, bool trashExternal = false, bool quiet = false)
     {
@@ -263,15 +390,20 @@ public sealed class Store
     }
     public bool Trash(Photo p, bool quiet = false, bool emitCue = true)
     {
+        if (!TryTrash(p, quiet)) return false;
+        Persist(); Changed?.Invoke(null);
+        if (!quiet && emitCue) Trashed?.Invoke(p);
+        return true;
+    }
+    bool TryTrash(Photo p, bool quiet)
+    {
         if (!Collection.Contains(p) && !Items.Contains(p)) return false;
         try
         {
             if (File.Exists(p.Path)) recycleFile(p.Path);
             Collection.Remove(p);
             thumbnails.Forget(p);
-            TakeDown(p, quiet: true);
-            Persist(); Changed?.Invoke(null);
-            if (!quiet && emitCue) Trashed?.Invoke(p);
+            RemoveFromLine(p, quiet: true);
             return true;
         }
         catch (Exception e)
@@ -326,8 +458,10 @@ public sealed class Store
         }
         catch (Exception e) { Error?.Invoke("保存失败：" + e.Message); }
     }
+    internal int PersistCount { get; private set; }
     public void Persist()
     {
+        PersistCount++;
         settings.Items = Items.Select(p => p.Path).ToList();
         settings.Collection = Collection.Select(p => p.Path).ToList();
         try
@@ -448,7 +582,7 @@ public sealed class Store
                 // Windows already provides PNG: preserve the bytes read with this
                 // snapshot instead of a second COM read or UI-thread re-encoding.
                 bytes = origin != null && snapshot!.Png is byte[] originalPng ? originalPng : tracked ? await Task.Run(Encode) : Encode();
-                if (bytes.Length > 64L * 1024 * 1024) { Complete(); return; }
+                if (bytes.Length > MaxImageBytes) { Complete(); return; }
                 hash = Convert.ToHexString(SHA256.HashData(bytes));
                 if (!measured && lastHash == hash && lastPath != null && File.Exists(lastPath)) { Complete(); return; }
                 // Keep final sequence validation and acceptance in one dispatcher
@@ -501,9 +635,9 @@ public sealed class Store
         return $"{bitmap.PixelWidth}x{bitmap.PixelHeight}:" + Convert.ToHexString(SHA256.HashData(pixels));
     }
     string? lastHash, lastPath;
-    public async Task Copy(Photo p)
+    public async Task<CopyOutcome> Copy(Photo p)
     {
-        if (exitRequested) return;
+        if (exitRequested) return CopyOutcome.Cancelled;
         copyCancellation?.Cancel();
         var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         copyCompletion = completion;
@@ -534,12 +668,16 @@ public sealed class Store
                 Copied?.Invoke(p);
             });
             if (!persisted && !published && !request.IsCancellationRequested)
+            {
                 Error?.Invoke("复制期间剪贴板被其他应用更新，请再复制一次。");
+                return CopyOutcome.Superseded;
+            }
+            return published ? CopyOutcome.Published : CopyOutcome.Cancelled;
         }
-        catch (OperationCanceledException) when (request.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (request.IsCancellationRequested) { return CopyOutcome.Cancelled; }
         catch (Exception e)
         {
-            if (request.IsCancellationRequested) return;
+            if (request.IsCancellationRequested) return CopyOutcome.Cancelled;
             safeToExit = !published;
             Settings.Log($"Clipboard copy failed hr=0x{e.HResult:X8}: {e}");
             Error?.Invoke(published ? "图片已复制，但剪贴板持久化失败。请保持晾图运行并完成粘贴。" : ClipboardWriter.IsBusy(e) ? "剪贴板暂时被其他程序占用，自动重试后仍无法复制。请稍后再试；截图仍保留在晾衣绳上。" : "复制失败：" + e.Message);

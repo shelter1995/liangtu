@@ -95,7 +95,7 @@ public static class VideoFlowChecks
             {
                 var path = Path.Combine(Settings.Root, "trim-ui.mp4"); File.Copy(source, path, true);
                 var p = new Photo { Path = path, Image = await MediaTools.Thumbnail(path) };
-                var window = new TrimWindow(app, p); window.Show();
+                var window = new TrimWindow(app, p) { ConfirmSaveTarget = _ => SaveTargetDecision.Overwrite }; window.Show();
                 try
                 {
                     var media = Children<MediaElement>(window).Single();
@@ -111,13 +111,15 @@ public static class VideoFlowChecks
                     await Until(() => !window.IsVisible, 15000);
                     Assert(!Directory.EnumerateFiles(Settings.Root, ".trimming-*").Any(), "Temporary file leaked");
                 }
-                finally { if (window.IsVisible && window.IsEnabled) window.Close(); }
+                finally { if (window.IsVisible) window.CloseWithoutPrompt(); }
             });
             await Check("trim cancellation preserves original and releases media", async () =>
             {
                 var path = Path.Combine(Settings.Root, "cancel.mp4"); File.Copy(source, path, true); var before = File.ReadAllBytes(path);
                 var window = new TrimWindow(app, new Photo { Path = path, Image = photo.Image }); window.Show();
-                await Until(() => window.Playback.Ready); window.Timeline.SetStart(2); window.Close(); await Task.Delay(250);
+                try { await Until(() => window.Playback.Ready); window.Timeline.SetStart(2); }
+                finally { window.CloseWithoutPrompt(); }
+                await Task.Delay(250);
                 Assert(before.SequenceEqual(File.ReadAllBytes(path)), "Cancel changed original");
                 using var exclusive = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
             });
@@ -142,23 +144,61 @@ public static class VideoFlowChecks
                     }
                     var picture = new RenderTargetBitmap((int)window.ActualWidth, (int)window.ActualHeight, 96, 96, PixelFormats.Pbgra32); picture.Render(window); MediaTools.SavePng(picture, Path.Combine(Settings.Root,"trim-compact.png"));
                 }
-                finally { window.Close(); }
+                finally { window.CloseWithoutPrompt(); }
+            });
+            await Check("missing FFmpeg warns before editing and keeps save available", async () =>
+            {
+                var originalPath = Environment.GetEnvironmentVariable("PATH");
+                var window = new TrimWindow(app, photo);
+                try
+                {
+                    Environment.SetEnvironmentVariable("PATH", "");
+                    window.Show();
+                    await Until(() => window.Playback.Ready);
+                    Assert(Children<TextBlock>(window).Any(t => t.IsVisible && t.Text.Contains("未检测到 FFmpeg")), "Missing early FFmpeg warning");
+                    Assert(Children<Button>(window).Single(b => Equals(b.Content, "保存片段")).IsEnabled, "Save disabled");
+                }
+                finally { Environment.SetEnvironmentVariable("PATH", originalPath); window.CloseWithoutPrompt(); }
+            });
+            await Check("cancelled save reopens with a fresh filmstrip token", async () =>
+            {
+                var path = Path.Combine(Settings.Root, "cancel-export.mp4"); File.Copy(source, path, true);
+                var window = new TrimWindow(app, new Photo { Path = path, Image = photo.Image }) { ConfirmSaveTarget = _ => SaveTargetDecision.Overwrite };
+                window.Show();
+                try
+                {
+                    await Until(() => window.Playback.Ready);
+                    window.Timeline.SetStart(2);
+                    var old = window.FrameLoadToken;
+                    var buttons = Children<Button>(window).ToArray();
+                    buttons.Single(b => Equals(b.Content, "保存片段")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    Assert(window.IsSaving && old.IsCancellationRequested, "Save did not stop filmstrip");
+                    buttons.Single(b => Equals(b.Content, "取消保存")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await Until(() => !window.IsSaving && window.Playback.Ready, state: "reopen after cancellation");
+                    var current = window.FrameLoadToken;
+                    Assert(current != old && current.CanBeCanceled && !current.IsCancellationRequested, "Filmstrip token stayed cancelled");
+                    Assert(window.Timeline.Range.Start == 2 && File.ReadAllBytes(path).SequenceEqual(File.ReadAllBytes(source)), "Cancelled export lost selection or changed source");
+                }
+                finally { window.CloseWithoutPrompt(); }
             });
             await Check("failed save restores playback and preserves the selected range", async () =>
             {
                 var path = Path.Combine(Settings.Root, "save-failure.mp4"); File.Copy(source, path, true); var before = File.ReadAllBytes(path);
-                var window = new TrimWindow(app, new Photo { Path = path, Image = photo.Image }); window.Show();
+                var window = new TrimWindow(app, new Photo { Path = path, Image = photo.Image }) { ConfirmSaveTarget = _ => SaveTargetDecision.Overwrite }; window.Show();
                 var originalPath = Environment.GetEnvironmentVariable("PATH");
                 try
                 {
                     await Until(() => window.Playback.Ready); window.Timeline.SetStart(2.5); window.Timeline.SetEnd(4.5);
+                    var old = window.FrameLoadToken;
                     Environment.SetEnvironmentVariable("PATH", "");
                     Children<Button>(window).Single(b => Equals(b.Content,"保存片段")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     await Until(() => window.Playback.Ready && window.IsEnabled);
+                    var current = window.FrameLoadToken;
+                    Assert(old.IsCancellationRequested && current != old && current.CanBeCanceled && !current.IsCancellationRequested, "Failed save did not restart filmstrip");
                     Assert(window.Timeline.Range.Start == 2.5 && window.Timeline.Range.End == 4.5,"Selection lost after save failure");
                     Assert(before.SequenceEqual(File.ReadAllBytes(path)), "Failure changed original");
                 }
-                finally { Environment.SetEnvironmentVariable("PATH", originalPath); window.Close(); }
+                finally { Environment.SetEnvironmentVariable("PATH", originalPath); window.CloseWithoutPrompt(); }
             });
             await Check("video selection history groups a drag and supports undo redo reset", async () =>
             {
@@ -183,7 +223,7 @@ public static class VideoFlowChecks
                     undo.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); Assert(Math.Abs(window.Timeline.Range.Start-1.69)<.001 && window.Timeline.Range.End==4.5,"Undo reset lost either endpoint");
                     window.Timeline.SetStart(2); Assert(!redo.IsEnabled,"New edit retained stale redo");
                 }
-                finally { window.Close(); }
+                finally { window.CloseWithoutPrompt(); }
             });
             foreach (var ext in new[] { "mp4", "mov", "m4v", "avi", "wmv" })
             {

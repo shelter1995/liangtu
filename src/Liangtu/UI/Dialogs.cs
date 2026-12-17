@@ -21,6 +21,8 @@ public sealed partial class App
         credits.LineHeight = 22; panel.Children.Add(credits);
         var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 24, 0, 0) };
         actions.Children.Add(Theme.Button("使用说明", () => { var readme = Path.Combine(AppContext.BaseDirectory, "README.md"); Theme.Shell(File.Exists(readme) ? readme : Path.Combine(AppContext.BaseDirectory, "使用说明.txt")); }));
+        // Release the modal About dialog before activating an existing welcome window.
+        actions.Children.Add(Theme.Button("新手引导", () => { window.Close(); ShowWelcome(); }));
         var close = Theme.Primary("关闭", window.Close); close.IsCancel = true; actions.Children.Add(close);
         panel.Children.Add(actions); window.Content = panel;
         return window;
@@ -42,6 +44,7 @@ public sealed partial class App
         System.Windows.Automation.AutomationProperties.SetName(input, "录制快捷键");
         panel.Children.Add(input);
         var error = Theme.Text("可使用 Ctrl / Alt / Win 组合键，或 F1–F24。", 12, Theme.Muted);
+        void ShowError(string message) { error.Text = message; error.Foreground = Theme.Token("DangerInk"); }
         error.MinHeight = 42; error.Margin = new Thickness(0, 12, 0, 4); panel.Children.Add(error);
         var secondary = new StackPanel { Orientation = Orientation.Horizontal };
         void Refresh() { input.Text = ShortcutLabel(candidateMods, candidateKey); error.Text = "点击保存后生效。Esc 取消，不更改原设置。"; error.Foreground = Theme.Muted; }
@@ -53,14 +56,14 @@ public sealed partial class App
         var save = Theme.Primary("保存", () => {
             uint otherKey = capture ? Settings.HotkeyKey : Settings.CaptureHotkeyKey;
             uint otherMods = capture ? Settings.HotkeyModifiers : Settings.CaptureHotkeyModifiers;
-            if (candidateKey != 0 && candidateKey == otherKey && candidateMods == otherMods) { error.Text = "两项操作不能使用相同的快捷键。"; error.Foreground = Theme.Brush("#C74338"); return; }
+            if (candidateKey != 0 && candidateKey == otherKey && candidateMods == otherMods) { ShowError("两项操作不能使用相同的快捷键。"); return; }
             uint oldKey = capture ? Settings.CaptureHotkeyKey : Settings.HotkeyKey;
             uint oldMods = capture ? Settings.CaptureHotkeyModifiers : Settings.HotkeyModifiers;
             void Assign(uint key, uint mods) { if (capture) { Settings.CaptureHotkeyKey = key; Settings.CaptureHotkeyModifiers = mods; } else { Settings.HotkeyKey = key; Settings.HotkeyModifiers = mods; } }
             Assign(candidateKey, candidateMods);
-            if (!RegisterShortcut(capture)) { Assign(oldKey, oldMods); error.Text = "该快捷键已被其他应用占用，请换一个组合。"; error.Foreground = Theme.Brush("#C74338"); return; }
+            if (!RegisterShortcut(capture)) { Assign(oldKey, oldMods); ShowError("该快捷键已被其他应用占用，请换一个组合。"); return; }
             try { SaveSettings(); window.Close(); }
-            catch (Exception e) { Assign(oldKey, oldMods); RegisterShortcut(capture); error.Text = "未能保存设置：" + e.Message; }
+            catch (Exception e) { Assign(oldKey, oldMods); RegisterShortcut(capture); ShowError("未能保存设置：" + e.Message); }
         });
         save.IsDefault = true; actions.Children.Add(save); panel.Children.Add(actions); window.Content = panel;
         input.PreviewKeyDown += (_, e) => {
@@ -71,7 +74,7 @@ public sealed partial class App
             var mods = Keyboard.Modifiers;
             uint flags = (mods.HasFlag(ModifierKeys.Control) ? 2u : 0) | (mods.HasFlag(ModifierKeys.Alt) ? 1u : 0) | (mods.HasFlag(ModifierKeys.Shift) ? 4u : 0) | (mods.HasFlag(ModifierKeys.Windows) ? 8u : 0);
             if (key == Key.Delete && flags == 0) { candidateKey = candidateMods = 0; Refresh(); return; }
-            if ((flags & 11) == 0 && !(key >= Key.F1 && key <= Key.F24)) { error.Text = "请同时按住 Ctrl、Alt 或 Win，或使用功能键。"; return; }
+            if ((flags & 11) == 0 && !(key >= Key.F1 && key <= Key.F24)) { ShowError("请同时按住 Ctrl、Alt 或 Win，或使用功能键。"); return; }
             candidateKey = (uint)KeyInterop.VirtualKeyFromKey(key); candidateMods = flags; Refresh();
         };
         window.Loaded += (_, _) => { shortcutsSuspended = true; Native.UnregisterHotKey(Line.Hwnd, 1); Native.UnregisterHotKey(Line.Hwnd, 2); input.Focus(); };

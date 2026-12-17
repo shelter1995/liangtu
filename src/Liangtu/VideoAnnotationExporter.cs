@@ -6,13 +6,17 @@ namespace Liangtu;
 
 internal static class VideoAnnotationExporter
 {
-    public static async Task Export(string path, VideoSelection trim, IReadOnlyList<VideoAnnotation> elements, int width, int height, CancellationToken cancel, IProgress<double>? progress = null)
+    internal static Action<string>? BeforeCleanupForTest { get; set; }
+    public static async Task Export(string path, VideoSelection trim, IReadOnlyList<VideoAnnotation> elements, int width, int height, CancellationToken cancel, IProgress<double>? progress = null, string? outputPath = null)
     {
         cancel.ThrowIfCancellationRequested();
         if (!double.IsFinite(trim.Start) || !double.IsFinite(trim.End) || trim.Start < 0 || trim.End <= trim.Start || width <= 0 || height <= 0) throw new ArgumentOutOfRangeException(nameof(trim));
         var executable = MediaTools.Ffmpeg ?? throw new InvalidOperationException("未找到 ffmpeg.exe。请安装视频组件。");
         var directory = Path.Combine(Path.GetTempPath(), "Liangtu-annotations-" + Guid.NewGuid().ToString("N"));
-        var temp = Path.Combine(Path.GetDirectoryName(path)!, ".trimming-" + Guid.NewGuid().ToString("N") + Path.GetExtension(path));
+        var target = outputPath ?? path;
+        var stamp = FileVersionStamp.Capture(path);
+        var temp = Path.Combine(Path.GetDirectoryName(target)!, ".trimming-" + Guid.NewGuid().ToString("N") + Path.GetExtension(target));
+        var replaced = false;
         var files = new List<string>(); Directory.CreateDirectory(directory);
         try {
             var assets = new List<(string path, int x, int y, VideoSelection time)>();
@@ -32,7 +36,11 @@ internal static class VideoAnnotationExporter
                 var encoder = new PngBitmapEncoder(); encoder.Frames.Add(BitmapFrame.Create(bitmap)); using (var outputFile = File.Create(assetPath)) encoder.Save(outputFile);
                 assets.Add((assetPath,x,y,time));
             }
-            if (assets.Count == 0) { await MediaTools.Trim(path,trim.Start,trim.End,cancel); return; }
+            if (assets.Count == 0) {
+                await MediaTools.Trim(path, trim.Start, trim.End, cancel, outputPath);
+                replaced = true;
+                return;
+            }
             string Number(double value) => value.ToString("R",CultureInfo.InvariantCulture);
             var graph = new List<string> { "[0:v]setpts=PTS-STARTPTS[base]" };
             for (int i=0;i<assets.Count;i++) {
@@ -55,12 +63,21 @@ internal static class VideoAnnotationExporter
             catch { try { if (!process.HasExited) process.Kill(true); } catch { } await process.WaitForExitAsync(); try { await output; } catch { } await error; throw; }
             var message=await error;
             if(process.ExitCode!=0 || !File.Exists(temp) || new FileInfo(temp).Length==0) throw new IOException(message.Length==0?"视频编码未生成有效文件":message);
-            cancel.ThrowIfCancellationRequested(); File.Move(temp,path,true); progress?.Report(1);
+            cancel.ThrowIfCancellationRequested();
+            if (outputPath == null) FileVersionStamp.Verify(path, stamp);
+            File.Move(temp, target, outputPath == null);
+            replaced = true;
         }
         finally {
-            if(File.Exists(temp)) File.Delete(temp);
-            foreach(var file in files) if(File.Exists(file)) File.Delete(file);
-            if(Directory.Exists(directory)) Directory.Delete(directory);
+            const string log = "Video export cleanup: ";
+            MediaTools.Cleanup(() => BeforeCleanupForTest?.Invoke(directory), log);
+            MediaTools.Cleanup(() => File.Delete(temp), log);
+            foreach (var file in files) MediaTools.Cleanup(() => File.Delete(file), log);
+            MediaTools.Cleanup(() => Directory.Delete(directory), log);
+            if (replaced) {
+                try { progress?.Report(1); }
+                catch (Exception ex) { Settings.Log("Video export final progress: " + ex.Message); }
+            }
         }
     }
 }

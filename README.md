@@ -6,13 +6,21 @@ Liangtu is a community Windows port of [Tendedero](https://github.com/alejandrob
 
 ## Download 0.10.7
 
+> **Upgrading from 0.10.7 or earlier?** These packages were migrated unchanged. Their built-in updater still checks the old fork and cannot find new releases here. Download the new version manually from [this repository’s releases](https://github.com/shelter1995/liangtu/releases).
+
 - [Windows x64 installer](https://github.com/shelter1995/liangtu/releases/download/windows-v0.10.7/Liangtu-0.10.7-Setup-x64-r1.exe), recommended for most users. Includes the .NET desktop runtime and installs for the current user.
 - [Portable Windows x64 ZIP](https://github.com/shelter1995/liangtu/releases/download/windows-v0.10.7/Liangtu-0.10.7-Windows-x64-portable.zip). Extract the entire archive and run Start.cmd or Liangtu.exe.
-- [Release notes and SHA-256 files](https://github.com/shelter1995/liangtu/releases/tag/windows-v0.10.7). Use Installer-r1.zip for in-app updates of installed copies, or portable.zip for portable copies.
-
-Save your edits and quit the old tray process before upgrading. Version 0.8.2 and earlier require a manual upgrade; later versions include a Windows update entry. Existing settings and inbox files use the same data directory.
+- [Release notes and SHA-256 files](https://github.com/shelter1995/liangtu/releases/tag/windows-v0.10.7).
 
 Targets Windows 10/11 x64, with validation focused on Windows 11. Builds are unsigned and Windows may show an unknown-publisher prompt. SHA-256 files verify integrity. No native ARM64 build is available.
+
+## Upgrading
+
+Save your edits first. Settings and inbox files stay in the same directory. For 0.8.2 or earlier, use option 3.
+
+1. **Check online** (later builds that use this repository for updates). Open Windows updates and upgrades from the tray and check for updates. When you choose to download an update, Liangtu automatically selects `Setup-x64-r*.exe` for an installed copy or `portable.zip` for a portable copy.
+2. **Import a local package**. In the same tray window, choose the import option and select the complete ZIP without extracting it. Use `Installer-r*.zip` for an installed copy or `portable.zip` for a portable copy. For both tray methods, choose to exit and update after verification.
+3. **Upgrade manually**. Quit Liangtu from the tray. For an installed copy, run the new `Setup-x64-r*.exe`. For a portable copy, extract the entire new `portable.zip` into the existing program folder and overwrite the old files.
 
 ## Everyday controls
 
@@ -56,5 +64,3 @@ The original MIT license and name/icon exclusions are preserved. Packages includ
 Liangtu is maintained independently by [shelter1995](https://github.com/shelter1995) in this repository. Its original design and Windows port are based on [Tendedero](https://github.com/alejandrobujan/tendedero) by **Alejandro Buján**, using v1.6.0, commit `32a3e47187fdea7b2fd43b3ab5a913f0ed33724a`, as the source baseline. See [UPSTREAM.md](UPSTREAM.md) for attribution and migration history and [MAINTAINING.md](MAINTAINING.md) for the maintenance workflow.
 
 The original copyright notice and [license](LICENSE) are retained. Tendedero’s name and icon are excluded from its code license; Liangtu uses its own branding. It is not an official release or an endorsement by the upstream author.
-
-Existing 0.10.7 and earlier packages were migrated unchanged. Their built-in updater still points to the earlier fork. Download releases from this repository manually until a later build containing the new update source is published.
