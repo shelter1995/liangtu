@@ -1,0 +1,86 @@
+name: Windows CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build & Regression Checks (Windows x64)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build native compositor adapter (GlassNative.dll)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & .\scripts\build-native.ps1
+          if (-not (Test-Path 'native\GlassNative.dll')) {
+            throw 'native\GlassNative.dll was not produced.'
+          }
+
+      - name: Build Release projects
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          dotnet build src/Liangtu/Liangtu.csproj -c Release --nologo
+          dotnet build tests/Core.Tests/Core.Tests.csproj -c Release --nologo
+          dotnet build tests/DropTarget/DropTarget.csproj -c Release --nologo
+
+      - name: Run Core.Tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          dotnet run --project tests/Core.Tests/Core.Tests.csproj -c Release --no-build
+
+      - name: Run ThemeIconChecks
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $bin = Join-Path $env:RUNNER_TEMP 'liangtu-ci-ThemeIconChecks-bin'
+          $data = Join-Path $env:RUNNER_TEMP 'liangtu-ci-ThemeIconChecks-data'
+          dotnet build src/Liangtu/Liangtu.csproj -c Release -p:StartupObject=Liangtu.ThemeIconChecks -p:IntermediateOutputPath=obj/CiThemeIconChecks/ -o $bin --nologo
+          New-Item -ItemType Directory -Force -Path $data | Out-Null
+          $proc = Start-Process -FilePath (Join-Path $bin 'Liangtu.exe') -ArgumentList @($data) -Wait -PassThru
+          $results = Join-Path $data 'results.txt'
+          if (Test-Path $results) { Get-Content $results }
+          if ($proc.ExitCode -ne 0) {
+            throw "ThemeIconChecks failed with exit code $($proc.ExitCode)"
+          }
+
+      - name: Run ThemeChecks
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $bin = Join-Path $env:RUNNER_TEMP 'liangtu-ci-ThemeChecks-bin'
+          $data = Join-Path $env:RUNNER_TEMP 'liangtu-ci-ThemeChecks-data'
+          dotnet build src/Liangtu/Liangtu.csproj -c Release -p:StartupObject=Liangtu.ThemeChecks -p:IntermediateOutputPath=obj/CiThemeChecks/ -o $bin --nologo
+          New-Item -ItemType Directory -Force -Path $data | Out-Null
+          $proc = Start-Process -FilePath (Join-Path $bin 'Liangtu.exe') -ArgumentList @($data) -Wait -PassThru
+          $results = Join-Path $data 'results.txt'
+          if (Test-Path $results) { Get-Content $results }
+          if ($proc.ExitCode -ne 0) {
+            throw "ThemeChecks failed with exit code $($proc.ExitCode)"
+          }
