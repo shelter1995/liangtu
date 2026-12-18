@@ -1,7 +1,7 @@
 $ErrorActionPreference='Stop'
 $projectRoot=Split-Path $PSScriptRoot -Parent
 $vswhere='C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe'
-$cl=(& $vswhere -latest -products '*' -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\cl.exe' | Select-Object -First 1)
+$cl=(& $vswhere -latest -products '*' -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\cl.exe' | Sort-Object { [version](Split-Path (Split-Path (Split-Path (Split-Path $_ -Parent) -Parent) -Parent) -Leaf) } -Descending | Select-Object -First 1)
 if(-not $cl){throw 'Visual C++ build tools are required to build the compositor adapter.'}
 $vcRoot=Split-Path (Split-Path (Split-Path (Split-Path $cl -Parent) -Parent) -Parent) -Parent
 $sdkRoot='C:\Program Files (x86)\Windows Kits\10'
