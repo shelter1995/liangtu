@@ -36,13 +36,16 @@ internal sealed class BasketVisual : FrameworkElement
         var profile=Palette ?? Theme.Current;
         if(artwork==null || artworkTheme!=profile.Id) {
             artwork=new DrawingGroup(); using(var art=artwork.Open()) DrawArtwork(art);
+            if (profile.Id is not ("linen" or "color-play"))
+                RenderOptions.SetBitmapScalingMode(artwork, BitmapScalingMode.HighQuality);
             if(artwork.CanFreeze) artwork.Freeze(); artworkTheme=profile.Id; ArtworkBuildCount++;
         }
         dc.DrawDrawing(artwork); dc.Pop(); dc.Pop();
     }
     void DrawArtwork(DrawingContext dc)
     {
-        if ((Palette ?? Theme.Current).OriginalArtwork) { ThemeArtwork.Basket(dc, Palette ?? Theme.Current, Compact); return; }
+        var profile = Palette ?? Theme.Current;
+        if (RasterThemeArt.Has(profile) || profile.OriginalArtwork) { ThemeArtwork.Basket(dc, profile, Compact); return; }
         var outline = new Pen(Ink("BasketEdge"), Compact ? 3 : 1.3) { LineJoin = PenLineJoin.Round, StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
         dc.DrawGeometry(null, new Pen(Ink("BasketStrap"), Compact ? 3 : 2), Geometry.Parse("M9,35 C13,17 27,13 32,4 C37,13 51,17 55,35"));
         dc.DrawEllipse(Ink("BasketHighlight"), outline, new Point(32,4), 3,3);
@@ -85,7 +88,8 @@ internal sealed class ClothesPegVisual : FrameworkElement
     protected override void OnRender(DrawingContext dc)
     {
         dc.PushTransform(new ScaleTransform(ActualWidth / 26, ActualHeight / 40));
-        if ((Palette ?? Theme.Current).OriginalArtwork) { ThemeArtwork.Peg(dc, Palette ?? Theme.Current, Opening, Variant); dc.Pop(); return; }
+        var profile = Palette ?? Theme.Current;
+        if (RasterThemeArt.Has(profile) || profile.OriginalArtwork) { ThemeArtwork.Peg(dc, profile, Opening, Variant); dc.Pop(); return; }
         dc.PushTransform(new RotateTransform(12,13,18));
         // Two overlapping blades viewed obliquely: front/rear, not pincers.
         dc.PushTransform(new RotateTransform(-3 * Opening,18,19));

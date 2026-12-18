@@ -40,12 +40,27 @@ internal static class ThemeChecks
                     if (!rejected || app.WorkBlocked || !line.IsEnabled || copyStopped) throw new Exception("Failed handoff left work disabled");
                 });
                 var second = Path.Combine(Settings.Inbox, "版本计划.png"); File.Copy(path, second, true); await store.Add(second);
-                Check("seven complete palettes preserve legacy IDs and four original material constructions", () => {
-                    if (ThemeProfiles.All.Count != 7 || ThemeProfiles.All.Select(p => p.Material).Distinct().Count() != 7) throw new Exception("Material variants missing");
-                    foreach(var id in new[]{"sky","paper","night","porcelain","darkroom","linen","color-play"}) if(!ThemeProfiles.Valid(id) || ThemeProfiles.Resolve(id,false).Id!=id) throw new Exception("Theme ID no longer load compatible: "+id);
+                Check("eleven complete palettes preserve legacy IDs, system mapping and eight original constructions", () => {
+                    if (ThemeProfiles.All.Count != 11 || ThemeProfiles.All.Select(p => p.Material).Distinct().Count() != 11) throw new Exception("Material variants missing");
+                    if (ThemeProfiles.Resolve("system",false)!=ThemeProfiles.Sky || ThemeProfiles.Resolve("system",true)!=ThemeProfiles.Night ||
+                        ThemeProfiles.Sky.Material!="canvas" || ThemeProfiles.All[^1]!=ThemeProfiles.Night) throw new Exception("System mapping or theme order changed");
+                    foreach(var id in new[]{"sky","paper","night","porcelain","darkroom","linen","color-play","walnut-study","celadon-tea","cyanotype","retro-post"})
+                        if(!ThemeProfiles.Valid(id) || ThemeProfiles.Resolve(id,false).Id!=id) throw new Exception("Theme ID no longer load compatible: "+id);
                     var originals=ThemeProfiles.All.Where(p=>p.OriginalArtwork).ToArray();
-                    if(originals.Length!=4 || originals.Select(p=>p.PhotoMat).Distinct().Count()!=4 || originals.Select(p=>p.ControlRadius).Distinct().Count()!=4) throw new Exception("Only palette recolors were supplied");
+                    if(originals.Length!=8 || originals.Select(p=>p.PhotoMat).Distinct().Count()!=8 ||
+                        originals.Select(p=>(p.ControlRadius,p.ToolRadius,p.FrameRadius)).Distinct().Count()!=8 ||
+                        new[]{ThemeProfiles.Linen,ThemeProfiles.ColorPlay,ThemeProfiles.Darkroom,ThemeProfiles.Porcelain}.Select(p=>p.ControlRadius).Distinct().Count()!=4)
+                        throw new Exception("Only palette recolors were supplied");
                     foreach (var p in ThemeProfiles.All) foreach (var key in p.Colors.Keys) _ = p.Color(key);
+                });
+                Check("hidden shelf with mounted cards switches all themes without decoding artwork", () => {
+                    if (line.IsVisible || store.Items.Count == 0) throw new Exception("Expected a hidden populated shelf");
+                    foreach (var p in ThemeProfiles.All) {
+                        var before = RasterThemeArt.DecodeOperations;
+                        app.SetTheme(p.Id);
+                        if (RasterThemeArt.DecodeOperations != before || RasterThemeArt.DecodedCount != 0)
+                            throw new Exception("Hidden window decoded " + p.Id);
+                    }
                 });
                 Check("palette brushes stay bound and recolor existing controls", () => {
                     Theme.Select("sky"); var brush = (SolidColorBrush)Theme.Ink; var before = brush.Color;
@@ -65,6 +80,9 @@ internal static class ThemeChecks
                             foreach (var face in new[] { "WindowSurface", "ControlSurface" }) Contrast(p, ink, face);
                         Contrast(p, "SelectionInk", "Selection");
                         Contrast(p, "SelectionMuted", "Selection");
+                        Contrast(p, "OnAccent", "Accent");
+                        Contrast(p, "ActionInk", "ActionFill");
+                        Contrast(p, "Ink", "FrameFill");
                     }
                 });
                 Check("theme picker follows external selections and stops listening on close", () => {
@@ -115,7 +133,11 @@ internal static class ThemeChecks
                 });
                 Check("live theme changes update native panel geometry without replacing controls", () => {
                     var host=new Window(); Theme.WindowStyle(host); var child=new Button { Content="existing control" }; var panel=Theme.Panel(child); host.Content=panel;
-                    foreach(var p in ThemeProfiles.All) { Theme.Select(p.Id); if(!ReferenceEquals(panel.Child,child) || panel.CornerRadius != (CornerRadius)host.Resources["PanelRadius"]) throw new Exception("Stale panel geometry: "+p.Id); }
+                    foreach(var p in ThemeProfiles.All) {
+                        Theme.Select(p.Id);
+                        if(!ReferenceEquals(panel.Child,child) || panel.CornerRadius != (CornerRadius)host.Resources["PanelRadius"]) throw new Exception("Stale panel geometry: "+p.Id);
+                        if(!SystemParameters.HighContrast && host.Resources["ThemeSurfaceTexture"] != RasterThemeArt.Surface(p.Id)) throw new Exception("Stale surface texture: "+p.Id);
+                    }
                     Theme.Select("color-play"); Capture(new MaterialPanel(),10,10,Theme.Current.Color("WindowSurface"));
                     host.Close();
                 });
@@ -136,7 +158,8 @@ internal static class ThemeChecks
                         var layout=Liangtu.Core.ShelfLayout.Create(width,count,1.35,p.BasketButtonWidth);
                         var basketLeft=width-p.BasketButtonWidth-14;
                         if(layout.Right>basketLeft-40 || layout.Visible<1 || !double.IsFinite(layout.MaxScroll)) throw new Exception("Basket collides with photo lane: "+p.Id);
-                        if(p.Id is "linen" or "color-play" && (p.BasketArtWidth<100 || p.BasketArtHeight<118)) throw new Exception("Material basket still undersized");
+                        if(p.Id is "linen" or "color-play" or "walnut-study" or "celadon-tea" or "cyanotype" or "retro-post" &&
+                            (p.BasketArtWidth!=104 || p.BasketArtHeight!=123.5)) throw new Exception("Unexpected basket size: "+p.Id);
                         foreach(var offset in new[]{0d,layout.MaxScroll}) for(int i=0;i<count;i++) {
                             var center=layout.Center(i,offset); var clippedRight=Math.Min(layout.Right,center+125);
                             if(clippedRight>=basketLeft) throw new Exception("Clipped card crosses basket lane");
@@ -156,11 +179,14 @@ internal static class ThemeChecks
                     if(RasterThemeArt.HasDecodedFrame("color-play")) throw new Exception("ColorPlay still decodes angled frame asset");
                 });
                 Check("generated frame openings retain opaque backing for desktop status labels", () => {
-                    foreach(var p in new[]{ThemeProfiles.Linen,ThemeProfiles.ColorPlay}) {
-                        var visual=new DrawingVisual(); using(var dc=visual.RenderOpen()) RasterThemeArt.Frame(dc,p,new Rect(0,0,240,100));
+                    foreach(var p in ThemeProfiles.All) {
+                        if(!RasterThemeArt.Has(p)) throw new Exception("Missing sprite set: "+p.Id);
+                        RasterThemeArt.WarmShelf(p);
+                        var visual=new DrawingVisual(); using(var dc=visual.RenderOpen()) ThemeArtwork.Frame(dc,p,new Rect(0,0,240,100),p.FrameRadius);
+                        if(RasterThemeArt.HasDecodedFrame(p.Id)!=(p.Id=="linen")) throw new Exception("Unexpected frame decoder: "+p.Id);
                         var bitmap=new RenderTargetBitmap(240,100,96,96,PixelFormats.Pbgra32); bitmap.Render(visual);
                         var pixel=new byte[4]; bitmap.CopyPixels(new Int32Rect(120,50,1,1),pixel,4,0);
-                        if(pixel[3]!=255) throw new Exception("Desktop leaks behind status text: "+p.Id);
+                        if(pixel[3]!=p.Color("FrameFill").A || (p.Id=="sky" ? pixel[3]==255 : pixel[3]!=255)) throw new Exception("Incorrect frame backing: "+p.Id);
                     }
                 });
                 Check("all material paths and theme picker render under comma decimal cultures", () => {
@@ -222,7 +248,7 @@ internal static class ThemeChecks
                     try {
                         var list = basket.MediaList;
                         list.SelectedIndex = 0;
-                        foreach (var id in new[] { "night", "color-play", "linen", "paper" }) {
+                        foreach (var id in ThemeProfiles.All.Select(p => p.Id)) {
                             Theme.Select(id);
                             CaptureWindow(basket, 640, 440);
                             var item = (ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(0);
@@ -271,7 +297,15 @@ internal static class ThemeChecks
                             var shelf = Capture((FrameworkElement)line.Content, 1500, 220, profile.Color("WindowSurface"));
                             var edit = CaptureWindow(editor, 1100, 740); var bin = CaptureWindow(basket, 1000, 640); var updates = CaptureWindow(update, 620, 540); var pinned = CaptureWindow(pin, 450, 300); var themes = CaptureWindow(picker, 1000, 740);
                             if(profile.OriginalArtwork) MediaTools.SavePng(CaptureWindow(editor,760,520),Path.Combine(Settings.Root,profile.Id+"-editor-compact.png"));
-                            if(picker.ThemeButtons.Count!=7 || picker.ThemeButtons.Any(b=>!b.Focusable) || picker.ThemeScroll.ScrollableHeight<=0) throw new Exception("Theme picker is not keyboard accessible and scrollable");
+                            var buttons=picker.ThemeButtons;
+                            if(buttons.Count!=ThemeProfiles.All.Count || buttons.Any(b=>!b.Focusable) || picker.ThemeScroll.ScrollableHeight<=0) throw new Exception("Theme picker is not keyboard accessible and scrollable");
+                            if(picker.NavigationTarget(0,Key.End)!=buttons[^1] || picker.NavigationTarget(10,Key.Home)!=buttons[0] ||
+                                picker.NavigationTarget(9,Key.Down)!=buttons[^1] || picker.NavigationTarget(10,Key.Up)!=buttons[8] ||
+                                picker.NavigationTarget(4,Key.Right)!=buttons[5] || picker.NavigationTarget(5,Key.Left)!=buttons[4])
+                                throw new Exception("Arrow or Home/End navigation failed");
+                            picker.ThemeScroll.ScrollToEnd(); picker.ThemeScroll.UpdateLayout();
+                            if(picker.ThemeScroll.VerticalOffset<=0 || buttons[^1].TranslatePoint(new Point(0,buttons[^1].ActualHeight),picker.ThemeScroll).Y>picker.ThemeScroll.ActualHeight+1)
+                                throw new Exception("Final theme row is clipped");
                             picker.ThemeButtons[^1].RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
                             if(app.Settings.ThemeId!="night") throw new Exception("Last theme cannot be selected"); app.SetTheme(profile.Id);
                             foreach (var entry in new[] { ("shelf", shelf), ("editor", edit), ("basket", bin), ("updates", updates), ("pin", pinned), ("themes", themes) }) MediaTools.SavePng(entry.Item2, Path.Combine(Settings.Root, profile.Id + "-" + entry.Item1 + ".png"));
@@ -282,8 +316,15 @@ internal static class ThemeChecks
                 Check("all theme previews are visually distinct", () => {
                     var hashes = ThemeProfiles.All.Select(p => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(Path.Combine(Settings.Root, p.Id + "-board.png"))))).Distinct().Count();
                     if (hashes != ThemeProfiles.All.Count) throw new Exception("Duplicate theme boards");
+                    var scenes = ThemeProfiles.All.Select(p => Pixels(Capture(new ThemeScene(p),310,224,p.Color("WindowSurface")))).ToArray();
+                    for(int i=0;i<scenes.Length;i++) for(int j=0;j<i;j++) {
+                        int changed=0;
+                        for(int k=0;k<scenes[i].Length;k+=4)
+                            if(Math.Abs(scenes[i][k]-scenes[j][k])+Math.Abs(scenes[i][k+1]-scenes[j][k+1])+Math.Abs(scenes[i][k+2]-scenes[j][k+2])>36) changed++;
+                        if(changed<310*224*.05) throw new Exception($"Similar scenes: {ThemeProfiles.All[i].Id} / {ThemeProfiles.All[j].Id}");
+                    }
                 });
-                Check("video timeline renders with live theme brushes in all seven themes", () => {
+                Check("video timeline renders with live theme brushes in all eleven themes", () => {
                     foreach (var profile in ThemeProfiles.All) {
                         Theme.Select(profile.Id); var timeline = new VideoTimeline(true); timeline.SetDuration(12); timeline.SetFrames(Enumerable.Repeat(photo.Image, 8).ToArray()); timeline.SetStart(2); timeline.SetEnd(9.5);
                         var bitmap = Capture(timeline, 900, 108, profile.Color("WindowSurface")); MediaTools.SavePng(bitmap, Path.Combine(Settings.Root, profile.Id + "-video-timeline.png"));
@@ -300,7 +341,7 @@ internal static class ThemeChecks
     {
         var root=new Canvas { Width=960, Height=480, Background=new SolidColorBrush(p.Color("WindowSurface")) };
         void Add(FrameworkElement el,double x,double y) { Canvas.SetLeft(el,x); Canvas.SetTop(el,y); root.Children.Add(el); }
-        var title=new TextBlock { Text=p.Name+(RasterThemeArt.Has(p)?" · MiniMax素材原生渲染":" · 原生矢量材质"), Foreground=new SolidColorBrush(p.Color("Ink")), FontFamily=Theme.Font, FontSize=24 }; Add(title,24,18);
+        var title=new TextBlock { Text=p.Name+" · 实体素材原生渲染", Foreground=new SolidColorBrush(p.Color("Ink")), FontFamily=Theme.Font, FontSize=24 }; Add(title,24,18);
         Add(new BasketVisual { Palette=p,Width=256,Height=304 },20,95);
         Add(new ClothesPegVisual { Palette=p,Width=78,Height=120 },315,118);
         Add(new ClothesPegVisual { Palette=p,Width=78,Height=120,Opening=1 },425,118);

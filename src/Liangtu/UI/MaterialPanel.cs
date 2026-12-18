@@ -28,10 +28,13 @@ internal sealed class MaterialPanel : Border
         if(w<4 || h<4 || SystemParameters.HighContrast) return;
         var p=Theme.Current;
         dc.PushClip(new RectangleGeometry(new Rect(1,1,w-2,h-2),CornerRadius.TopLeft,CornerRadius.TopLeft));
+        var texture = TryFindResource("ThemeSurfaceTexture") as Brush ?? (p.Id == "linen" ? linenGrain : null);
+        if (texture != null) {
+            dc.PushOpacity(TextureOpacity(p));
+            dc.DrawRectangle(texture, null, new Rect(1,1,w-2,h-2));
+            dc.Pop();
+        }
         if(p.Id=="linen") {
-            // A caller may supply the generated seamless paper tile as an
-            // ImageBrush resource; fallback grain remains deterministic.
-            dc.PushOpacity(.22); dc.DrawRectangle(TryFindResource("LinenPaperTexture") as Brush ?? linenGrain,null,new Rect(1,1,w-2,h-2)); dc.Pop();
             dc.DrawRoundedRectangle(null,new Pen(Theme.Brush("#BFFFFFF9"),1),new Rect(1.5,1.5,w-3,h-3),Math.Max(0,CornerRadius.TopLeft-1),Math.Max(0,CornerRadius.TopLeft-1));
             if(w>20 && h>8) dc.DrawLine(new Pen(Theme.Brush("#22A17F5B"),.8),new(10,h-1.5),new(w-10,h-1.5));
         } else if(p.Id=="darkroom") {
@@ -41,10 +44,35 @@ internal sealed class MaterialPanel : Border
             dc.DrawLine(new Pen(Theme.Token("BasketHighlight"),1),new(5,2),new(w-5,2));
             dc.DrawLine(new Pen(Theme.Token("Selection"),1),new(5,h-2),new(w-5,h-2));
         } else if(p.Id=="color-play") {
-            if(TryFindResource("ColorPlaySurfaceTexture") is Brush material) { dc.PushOpacity(.09); dc.DrawRectangle(material,null,new Rect(1,1,w-2,h-2)); dc.Pop(); }
             dc.DrawRoundedRectangle(null,new Pen(Theme.Brush("#F2FFFFFF"),1),new Rect(1.5,1.5,w-3,h-3),Math.Max(0,CornerRadius.TopLeft-1),Math.Max(0,CornerRadius.TopLeft-1));
             if(w>24 && h>8) dc.DrawLine(new Pen(Theme.Brush("#203C526C"),.65),new(12,h-1.5),new(w-12,h-1.5));
+        } else if (w > 24 && h > 12) {
+            switch (p.Material) {
+                case "walnut":
+                    dc.DrawLine(new Pen(Theme.Brush("#88C69755"), .7), new(8,2), new(w-8,2));
+                    dc.DrawLine(new Pen(Theme.Brush("#60361E0F"), 1), new(8,h-2), new(w-8,h-2));
+                    break;
+                case "celadon":
+                    var radius = Math.Max(0, CornerRadius.TopLeft-2);
+                    dc.DrawRoundedRectangle(null, new Pen(Theme.Brush("#90C3DDCE"), .8), new Rect(2,2,w-4,h-4), radius, radius);
+                    break;
+                case "cyanotype":
+                    var guide = new Pen(Theme.Brush("#907CC4FA"), .7);
+                    foreach (var x in new[] { 3d,w-3 }) foreach (var y in new[] { 3d,h-3 }) {
+                        dc.DrawLine(guide, new(x,y), new(x+(x==3 ? 6 : -6),y));
+                        dc.DrawLine(guide, new(x,y), new(x,y+(y==3 ? 3 : -3)));
+                    }
+                    break;
+                case "postal":
+                    dc.DrawLine(new Pen(Theme.Brush("#E0FFFDF3"), 1), new(8,2), new(w-8,2));
+                    dc.DrawLine(new Pen(Theme.Brush("#50AB7953"), .75), new(8,h-2), new(w-8,h-2));
+                    break;
+            }
         }
         dc.Pop();
     }
+
+    internal static double TextureOpacity(ThemeProfile p) => p.Id switch {
+        "linen" => .22, "color-play" => .09, _ => p.Dark ? .18 : .16
+    };
 }

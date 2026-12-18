@@ -63,9 +63,9 @@ internal static class VideoAnnotationChecks
                         var before=surface.Selected!.Text!.X; surface.Nudge(new Vector(10,0)); Assert(surface.Selected!.Text!.X==before+10,"Nudge missing");
                         surface.DeleteSelected(); Assert(surface.Elements.Count==1,"Delete missing"); undo.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); Assert(surface.Elements.Count==2,"Delete not undoable"); return Task.CompletedTask;
                     });
-                    await Test("seven themes and narrow layouts retain elements and font styling",async () => {
+                    await Test("all themes and narrow layouts retain elements and font styling",async () => {
                         window.Playback.Seek(1.5); surface.Select(surface.Elements[0].Id);
-                        foreach(var theme in new[]{"sky","paper","night","porcelain","darkroom","linen","color-play"}) {
+                        foreach(var theme in ThemeProfiles.All.Select(p => p.Id)) {
                             Theme.Select(theme); window.Width=theme=="color-play"?760:1060; window.Height=760; await Task.Delay(100); window.UpdateLayout();
                             Assert(surface.ActualWidth>250 && surface.ActualHeight>100,"Video canvas crowded out for "+theme);
                             Assert(surface.Elements.Count==2,"Theme changed document");

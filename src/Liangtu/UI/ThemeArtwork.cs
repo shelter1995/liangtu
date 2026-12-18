@@ -1,8 +1,6 @@
 namespace Liangtu;
 
-// Original vector artwork, designed in normalized shelf coordinates. No reference
-// application's bitmap assets are embedded. The mouth and suspension point retain
-// the shelf animation's established coordinates (32,35) and (32,4).
+// Shared artwork for the shelf, theme previews and flying photos.
 internal static class ThemeArtwork
 {
     static readonly Dictionary<string,Geometry> geometries=new();
@@ -111,7 +109,7 @@ internal static class ThemeArtwork
     public static void Peg(DrawingContext dc, ThemeProfile p, double opening, int variant = 0)
     {
         if(RasterThemeArt.Has(p)) { RasterThemeArt.Peg(dc,p,opening,variant); return; }
-        Brush B(string k)=>p.Id=="color-play" && k=="PegFace" ? PlayColor(variant) : Color(p,k);
+        Brush B(string k)=>Color(p,k);
         var round=p.Id=="color-play"?4:p.Id=="porcelain"?1.3:.65;
         // Rear jaw sits to the right and behind the front; both pivot around the
         // same spring. The jaw gap opens below the coil, never sideways pincers.
@@ -159,28 +157,55 @@ internal static class ThemeArtwork
         dc.PushTransform(new TranslateTransform(0,-width*.22));
         dc.DrawGeometry(null,P(B("PegHighlight"),.45),curve); dc.Pop();
     }
-    static Brush PlayColor(int variant) => Theme.Brush(((variant%3+3)%3) switch { 0=>"#F4DFA4", 1=>"#EDC3B2", _=>"#BED8EA" });
     public static void Frame(DrawingContext dc, ThemeProfile p, Rect rect, double radius, int variant = 0)
     {
-        if(RasterThemeArt.Has(p)) { RasterThemeArt.Frame(dc,p,rect,radius,variant); return; }
-        if(rect.Width<=0 || rect.Height<=0) return;
-        Brush B(string k)=>Color(p,k);
-        if(p.Id=="color-play") {
-            dc.DrawRoundedRectangle(PlayColor(variant),null,rect,radius,radius);
-            var paper=new Rect(rect.X,rect.Y,Math.Max(1,rect.Width-4),Math.Max(1,rect.Height-4));
-            dc.DrawRoundedRectangle(B("FrameFill"),P(B("FrameEdge"),.6),paper,radius,radius);
-            dc.DrawLine(P(PlayColor(variant),2),new(rect.X+radius,rect.Bottom-2),new(rect.Right-radius,rect.Bottom-2));
-        } else {
-            dc.DrawRoundedRectangle(p.Id=="porcelain"?Glaze(p,"BasketHighlight","FrameFill"):B("FrameFill"),P(B("FrameEdge"),.8),rect,radius,radius);
-            if(p.Id=="darkroom" && rect.Width>55 && rect.Height>45) {
-                for(double y=rect.Y+10;y<rect.Bottom-8;y+=12) foreach(var x in new[]{rect.X+2,rect.Right-6}) dc.DrawRoundedRectangle(B("WindowSurface"),P(B("FrameEdge"),.35),new Rect(x,y,4,6),.6,.6);
-                dc.DrawLine(P(B("Accent"),1),new(rect.X+13,rect.Bottom-7),new(rect.X+34,rect.Bottom-7));
-            }
-            if(p.Id=="linen" && rect.Width>55 && rect.Height>45) {
-                dc.PushClip(new RectangleGeometry(rect));
-                for(double x=rect.X+3;x<rect.Right;x+=4) dc.DrawLine(P(B("Outline"),.25),new(x,rect.Bottom-17),new(x+1,rect.Bottom-2));
-                InvariantPath(dc,B("ControlSurface"),P(B("FrameEdge"),.5),$"M{rect.Right-13},{rect.Bottom} L{rect.Right},{rect.Bottom-10} L{rect.Right},{rect.Bottom} Z"); dc.Pop();
-            }
+        if (rect.Width <= 0 || rect.Height <= 0) return;
+        if (p.Id is "linen" or "color-play") {
+            RasterThemeArt.Frame(dc, p, rect, radius, variant);
+            return;
+        }
+
+        Brush B(string key) => Color(p, key);
+        dc.DrawRoundedRectangle(p.Id == "porcelain" ? Glaze(p, "BasketHighlight", "FrameFill") : B("FrameFill"),
+            P(B("FrameEdge"), p.OriginalArtwork ? .8 : .9), rect, radius, radius);
+        if (rect.Width < 24 || rect.Height < 18) return;
+        var inner = Rect.Inflate(rect, -3, -3);
+        var r = Math.Max(0, radius - 3);
+        switch (p.Id) {
+            case "darkroom" when rect.Width > 55 && rect.Height > 45:
+                for (double y = rect.Y + 10; y < rect.Bottom - 8; y += 12)
+                    foreach (var x in new[] { rect.X + 2, rect.Right - 6 })
+                        dc.DrawRoundedRectangle(B("WindowSurface"), P(B("FrameEdge"), .35), new Rect(x,y,4,6), .6, .6);
+                dc.DrawLine(P(B("Accent"),1), new(rect.X+13,rect.Bottom-7), new(rect.X+34,rect.Bottom-7));
+                break;
+            case "walnut-study":
+                var brass = P(B("BasketTrim"), .7);
+                dc.DrawRoundedRectangle(null, brass, inner, r, r);
+                var mid = rect.X + rect.Width / 2;
+                var half = Math.Min(13, rect.Width / 5);
+                dc.DrawLine(brass, new(mid-half,rect.Bottom-6), new(mid+half,rect.Bottom-6));
+                break;
+            case "celadon-tea":
+                dc.DrawRoundedRectangle(null, P(B("Selection"), .85), inner, r, r);
+                dc.DrawLine(P(B("BasketHighlight"), 1), new(rect.Left+8,rect.Top+2), new(rect.Right-8,rect.Top+2));
+                break;
+            case "cyanotype":
+                dc.DrawRectangle(null, P(B("Outline"), .6), inner);
+                var mark = P(B("SelectionInk"), .75);
+                var guides = Rect.Inflate(rect, -4, -4);
+                foreach (var pt in new[] { guides.TopLeft, guides.TopRight, guides.BottomLeft, guides.BottomRight }) {
+                    dc.DrawLine(mark, new(pt.X-2,pt.Y), new(pt.X+2,pt.Y));
+                    dc.DrawLine(mark, new(pt.X,pt.Y-2), new(pt.X,pt.Y+2));
+                }
+                break;
+            case "retro-post":
+                var seam = P(B("FrameEdge"), .9);
+                seam.DashStyle = new DashStyle(new[] { 1d, 3d }, 0);
+                foreach (var y in new[] { inner.Top, inner.Bottom })
+                    dc.DrawLine(seam, new(inner.Left+2,y), new(inner.Right-2,y));
+                dc.DrawLine(P(B("BasketStrap"), 1.4), new(rect.Left+8,rect.Bottom-8),
+                    new(rect.Left+Math.Min(30,rect.Width/2),rect.Bottom-8));
+                break;
         }
     }
 }

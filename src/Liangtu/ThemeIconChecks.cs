@@ -6,6 +6,19 @@ internal static class ThemeIconChecks
   Directory.CreateDirectory(args[0]);var app=new Application();var results=new List<string>();
   void Check(string name,Action run){try{run();results.Add("PASS "+name);}catch(Exception e){results.Add("FAIL "+name+": "+e.Message);}}
   app.Startup+=(_,_)=>{
+   Check("eleven themes retain independent artwork for each custom material",()=>{
+    var originals=ThemeProfiles.All.Where(p=>p.OriginalArtwork).ToArray();
+    if(ThemeProfiles.All.Count!=11||originals.Length!=8||originals.Any(p=>!ThemeIcons.Custom(p)||ThemeIcons.Family(p)!=p.Id)||ThemeIcons.Custom(ThemeProfiles.Sky))
+     throw new Exception("Unexpected icon family mapping");
+    foreach(var size in new[]{16,20,32,256}) foreach(var light in new[]{true,false}) {
+     var unique=new HashSet<string>();
+     foreach(var p in originals) {
+      var bitmap=ThemeIcons.Render(p,size,size<32,light);
+      var pixels=new byte[size*size*4];bitmap.CopyPixels(pixels,size*4,0);
+      if(!unique.Add(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(pixels)))) throw new Exception("Duplicate icon "+p.Id+" "+size);
+     }
+    }
+   });
    Check("every selectable theme produces a frozen application icon and valid multi-size ICO",()=>{
     foreach(var p in ThemeProfiles.All){var image=ThemeIcons.AppImage(p);if(!image.IsFrozen)throw new Exception("Mutable icon "+p.Id);
      var bytes=ThemeIcons.AppIco(p);using var stream=new MemoryStream(bytes);var decoder=new IconBitmapDecoder(stream,BitmapCreateOptions.PreservePixelFormat,BitmapCacheOption.OnLoad);
@@ -14,10 +27,10 @@ internal static class ThemeIconChecks
     }
    });
    Check("16 and 20 pixel tray icons retain transparent exterior and visible light dark contrast",()=>{
-    foreach(var p in ThemeProfiles.All.Where(ThemeIcons.Custom))foreach(var light in new[]{true,false})foreach(var size in new[]{16,20}){
+    foreach(var p in ThemeProfiles.All)foreach(var light in new[]{true,false})foreach(var size in new[]{16,20}){
      var bitmap=ThemeIcons.Render(p,size,true,light);var pixels=new byte[size*size*4];bitmap.CopyPixels(pixels,size*4,0);var backdrop=light?230:30;var visible=0;
      for(int i=0;i<pixels.Length;i+=4){var a=pixels[i+3]/255d;if(a<.3)continue;var luminance=.0722*pixels[i]+.7152*pixels[i+1]+.2126*pixels[i+2]+backdrop*(1-a);if(Math.Abs(luminance-backdrop)>60)visible++;}
-     if(pixels[3]!=0||visible<size)throw new Exception("Unclear tray silhouette "+p.Id+" "+size+" light="+light);
+     if(new[]{0,size-1,size*(size-1),size*size-1}.Any(i=>pixels[4*i+3]!=0)||visible<size)throw new Exception("Unclear tray silhouette "+p.Id+" "+size+" light="+light);
      using var icon=ThemeIcons.Tray(p,light);if(icon.Width<16||icon.Handle==IntPtr.Zero)throw new Exception("Invalid tray handle");
     }
    });

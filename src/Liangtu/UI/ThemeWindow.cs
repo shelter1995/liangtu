@@ -47,14 +47,23 @@ internal sealed class ThemeWindow : Window
         root.Children.Add(ThemeScroll);
         grid.PreviewKeyDown += (_, e) => {
             var index = ThemeButtons.FindIndex(b=>b.IsKeyboardFocusWithin); if(index<0) return;
-            var next = e.Key switch { Key.Left=>index-1, Key.Right=>index+1, Key.Up=>index-2, Key.Down=>index+2, Key.Home=>0, Key.End=>ThemeButtons.Count-1, _=>-1 };
-            if(next<0 && e.Key is not (Key.Left or Key.Up)) return;
-            next=Math.Clamp(next,0,ThemeButtons.Count-1); ThemeButtons[next].Focus(); ThemeButtons[next].BringIntoView(); e.Handled=true;
+            var next = NavigationTarget(index, e.Key);
+            if (next == null) return;
+            next.Focus(); next.BringIntoView(); e.Handled=true;
         };
         KeyDown += (_, e) => { if (e.Key == Key.Escape) Close(); };
         Theme.Changed += RefreshSelection;
         Closed += (_, _) => Theme.Changed -= RefreshSelection;
         RefreshSelection();
+    }
+    internal Button? NavigationTarget(int index, Key key)
+    {
+        var last = ThemeButtons.Count - 1;
+        int? next = key switch {
+            Key.Left => index-1, Key.Right => index+1, Key.Up => index-2, Key.Down => index+2,
+            Key.Home => 0, Key.End => last, _ => null
+        };
+        return next.HasValue ? ThemeButtons[Math.Clamp(next.Value, 0, last)] : null;
     }
     void RefreshSelection()
     {
@@ -87,6 +96,11 @@ internal sealed class ThemeScene : Canvas
         dc.PushTransform(new TranslateTransform(0,26));
         var box=new Rect(12,114,286,77); var r=profile.ControlRadius;
         dc.DrawRoundedRectangle(B("ControlSurface"),new Pen(B("Outline"),1),box,r,r);
+        if (!SystemParameters.HighContrast && RasterThemeArt.Has(profile)) {
+            dc.PushOpacity(MaterialPanel.TextureOpacity(profile));
+            dc.DrawRoundedRectangle(RasterThemeArt.Surface(profile.Id),null,box,r,r);
+            dc.Pop();
+        }
         if(profile.Id=="color-play") {
             dc.DrawRoundedRectangle(B("ControlSurface"),new Pen(B("Outline"),.7),new Rect(18,121,27,62),7,7);
             for(int i=0;i<4;i++) dc.DrawRoundedRectangle(i==1?B("Selection"):null,new Pen(B("Muted"),.65),new Rect(26,126+i*13,10,9),2,2);
@@ -117,7 +131,7 @@ internal sealed class ThemeFramePreview : FrameworkElement
         Brush B(string k)=>new SolidColorBrush(profile.Color(k));
         ThemeArtwork.Frame(dc,profile,new Rect(RenderSize),profile.FrameRadius,Variant);
         var mat=profile.PhotoMat; var inset=profile.Id=="color-play"?1:.65; var photo=new Rect(mat.Left*inset,mat.Top*inset,Math.Max(1,ActualWidth-(mat.Left+mat.Right)*inset),Math.Max(1,ActualHeight-(mat.Top+mat.Bottom)*inset));
-        var imageRadius=profile.Id=="color-play"?profile.PhotoImageRadius:0;
+        var imageRadius=profile.PhotoImageRadius*inset;
         dc.DrawRoundedRectangle(B("CanvasSurface"),null,photo,imageRadius,imageRadius);
         dc.PushClip(new RectangleGeometry(photo,imageRadius,imageRadius));
         var landscape=Geometry.Parse("M0,60 L25,20 L44,43 L58,30 L85,65 Z");

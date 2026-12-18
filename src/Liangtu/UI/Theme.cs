@@ -131,7 +131,10 @@ public static class Theme
         window.Resources["ControlRadius"] = new CornerRadius(Current.ControlRadius);
         window.Resources["ToolRadius"] = new CornerRadius(Current.ToolRadius);
         window.Resources["InputRadius"] = new CornerRadius(Current.Id is "linen" or "color-play"?Current.ControlRadius:0);
-        window.Resources["PanelRadius"] = new CornerRadius(Current.Id == "darkroom" ? 1 : Current.Id == "color-play" ? 17 : Current.Id == "linen" ? 11 : 9);
+        window.Resources["PanelRadius"] = new CornerRadius(Current.Id switch {
+            "darkroom" => 1, "color-play" => 17, "linen" => 11, "porcelain" => 9,
+            _ => Current.OriginalArtwork ? Current.ControlRadius + 2 : 9
+        });
         window.Resources["PanelBorder"] = new Thickness(Current.Id == "darkroom" ? 1 : Current.Id == "porcelain" ? 1 : .7);
         window.Resources["ToolPadding"] = Current.Id == "color-play" ? new Thickness(10, 7, 10, 7) : Current.Id == "darkroom" ? new Thickness(7, 5, 7, 5) : new Thickness(8, 6, 8, 6);
         window.Resources["PanelInset"] = new Thickness(Current.Id == "color-play" ? 12 : Current.Id == "darkroom" ? 6 : 9);
@@ -148,8 +151,8 @@ public static class Theme
         window.Resources["ToolSelectedOutline"] = Current.Id=="color-play" ? Brush("#ABD2E9") : Accent;
         window.Resources["ControlHighlight"] = materialControls ? Brush("#BBFFFFFF") : Brushes.Transparent;
         var materialWindow = window is not LineWindow && window is not ArrivalFlight && window is not CaptureWindow;
-        window.Resources["LinenPaperTexture"] = materialWindow && Current.Id == "linen" ? RasterThemeArt.Surface("linen") : Brushes.Transparent;
-        window.Resources["ColorPlaySurfaceTexture"] = materialWindow && Current.Id == "color-play" ? RasterThemeArt.Surface("color-play") : Brushes.Transparent;
+        window.Resources["ThemeSurfaceTexture"] = materialWindow && !SystemParameters.HighContrast && RasterThemeArt.Has(Current)
+            ? RasterThemeArt.Surface(Current.Id) : Brushes.Transparent;
         if(SystemParameters.HighContrast) {
             window.Resources["ToolRestSurface"]=SystemColors.ControlBrush; window.Resources["ToolRestOutline"]=SystemColors.WindowTextBrush;
             window.Resources["ToolSelectedSurface"]=SystemColors.HighlightBrush; window.Resources["ToolSelectedInk"]=SystemColors.HighlightTextBrush;

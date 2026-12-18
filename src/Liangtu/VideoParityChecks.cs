@@ -20,7 +20,7 @@ internal static class VideoParityChecks
                     PresentationSource.FromVisual(window)!, Environment.TickCount, key) { RoutedEvent = Keyboard.PreviewKeyDownEvent });
                 await Test("common toolbar controls match image editor across all themes",async()=>{
                     var path=Path.Combine(Settings.Inbox,"reference.png");MediaTools.SavePng(MediaTools.VideoPlaceholder(),path);var reference=new EditorWindow(app,new Photo{Path=path}){Width=1120,Height=820};reference.Show();
-                    try{foreach(var theme in new[]{"sky","paper","night","porcelain","darkroom","linen","color-play"}){
+                    try{foreach(var theme in ThemeProfiles.All.Select(p => p.Id)){
                         Theme.Select(theme);await Task.Delay(50);window.UpdateLayout();reference.UpdateLayout();
                         foreach(var name in new[]{"矩形","圆形","直线","箭头","画笔","文字","平移"}){
                             var imageButton=Children<RadioButton>(reference).Single(x=>(x.ToolTip as string)?.StartsWith(name+" ·")==true);var videoButton=Children<RadioButton>(window).Single(x=>(x.ToolTip as string)?.StartsWith(name+" ·")==true);
@@ -146,7 +146,7 @@ internal static class VideoParityChecks
                     return Task.CompletedTask;
                 });
                 await Test("adding deleting and selecting annotations keeps video bounds stable",async()=> {
-                    foreach(var theme in new[]{"sky","linen","color-play","darkroom"}) {
+                    foreach(var theme in ThemeProfiles.All.Select(p => p.Id)) {
                         Theme.Select(theme);window.Width=1120;window.Height=820;surface.SetElements(Array.Empty<VideoAnnotation>());surface.SelectTool("矩形");await Task.Delay(100);window.UpdateLayout();
                         Rect Bounds()=>window.Playback.Media.TransformToAncestor(window).TransformBounds(new Rect(window.Playback.Media.RenderSize));var baseline=Bounds();
                         void Same(string step){var current=Bounds();Assert((baseline.TopLeft-current.TopLeft).Length<.5&&Math.Abs(baseline.Width-current.Width)<.5&&Math.Abs(baseline.Height-current.Height)<.5,$"{theme}/{step}: preview moved {baseline} -> {current}");}

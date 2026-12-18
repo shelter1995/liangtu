@@ -47,7 +47,7 @@ internal static class PinMorphChecks
                 });
                 var preview=new PinnedImageWindow(app,photo);preview.ShowOn(line.Screen,true);preview.FinishTransfer();await Task.Delay(180);
                 try {
-                    foreach(var id in new[]{"linen","color-play","porcelain","darkroom","sky","paper","night"}) {
+                    foreach(var id in ThemeProfiles.All.Select(p => p.Id)) {
                         Theme.Select(id);preview.UpdateLayout();var appearance=preview.CaptureAppearance()!;var profile=Theme.Current;
                         Check(id+" pinned footer survives chrome capture",()=>{
                             Assert(appearance.Controls.Children.Count==2&&!appearance.Controls.Children[^1].Bounds.IsEmpty,"Footer capture is empty");
@@ -67,14 +67,23 @@ internal static class PinMorphChecks
                             var bitmap=RenderAppearance(image,appearance,profile,p,out var center,out var matPoint);
                             MediaTools.SavePng(bitmap,Path.Combine(dir,(p*100).ToString("000")+".png"));
                             if(p==0)decoded=RasterThemeArt.DecodeOperations;
-                            var reverse=RenderAppearance(image,appearance,profile,p,out _,out _,fromPin:true);
+                            var reverse=RenderAppearance(image,appearance,profile,p,out var reverseCenter,out var reverseMat,fromPin:true);
                             MediaTools.SavePng(reverse,Path.Combine(dir,"return-"+(p*100).ToString("000")+".png"));
                             Check(id+" image pixels stay opaque and unchanged at "+p,()=>{
-                                var pixel=new byte[4];bitmap.CopyPixels(new Int32Rect(center.X,center.Y,1,1),pixel,4,0);
-                                Assert(pixel[0]==189&&pixel[1]==189&&pixel[2]==189&&pixel[3]==255,"Photo was crossfaded or covered by chrome");
+                                foreach (var (frame, point) in new[]{(bitmap,center),(reverse,reverseCenter)}) {
+                                    var pixel=new byte[4];frame.CopyPixels(new Int32Rect(point.X,point.Y,1,1),pixel,4,0);
+                                    Assert(pixel[0]==189&&pixel[1]==189&&pixel[2]==189&&pixel[3]==255,"Photo was crossfaded or covered by chrome");
+                                }
                             });
-                            if(p==.75&&profile.Color("FrameFill").A==255) Check(id+" material blend never opens a transparent hole in an opaque mat",()=>{
-                                var pixel=new byte[4];bitmap.CopyPixels(new Int32Rect(matPoint.X,matPoint.Y,1,1),pixel,4,0);Assert(pixel[3]>=254,"Mat alpha dipped to "+pixel[3]);
+                            Check(id+" mat maintains coverage in both directions at "+p,()=>{
+                                foreach (var (frame, point) in new[]{(bitmap,matPoint),(reverse,reverseMat)}) {
+                                    var pixel=new byte[4];frame.CopyPixels(new Int32Rect(point.X,point.Y,1,1),pixel,4,0);
+                                    // Linen's paper grain has alpha 253. Keep the original
+                                    // outbound blend check at 75% and allow Sky's glass tint.
+                                    var minimum = id == "linen" && !(frame == bitmap && p == .75)
+                                        ? 253 : profile.Color("FrameFill").A - 1;
+                                    Assert(pixel[3]>=minimum,"Mat alpha dipped to "+pixel[3]);
+                                }
                             });
                         }
                         Check(id+" frame morph reuses decoded theme assets",()=>Assert(decoded==RasterThemeArt.DecodeOperations,"Morph decoded artwork after its first frame"));

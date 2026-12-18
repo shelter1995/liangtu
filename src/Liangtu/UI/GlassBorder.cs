@@ -49,9 +49,13 @@ public sealed class GlassBorder : Border
     }
     internal static void DrawFrame(DrawingContext dc, ThemeProfile profile, Rect rect, double radius, int variant)
     {
-        if (profile.OriginalArtwork && !SystemParameters.HighContrast) { ThemeArtwork.Frame(dc, profile, rect, radius, variant); return; }
-        dc.DrawRoundedRectangle(Theme.Token("FrameFill"), null, rect, radius, radius);
-        dc.DrawRoundedRectangle(null, new Pen(Theme.Token("FrameEdge"), .9), rect, radius, radius);
+        if (!SystemParameters.HighContrast && (profile.OriginalArtwork || RasterThemeArt.Has(profile))) {
+            ThemeArtwork.Frame(dc, profile, rect, radius, variant);
+            if (profile.OriginalArtwork) return;
+        } else {
+            dc.DrawRoundedRectangle(Theme.Token("FrameFill"), null, rect, radius, radius);
+            dc.DrawRoundedRectangle(null, new Pen(Theme.Token("FrameEdge"), .9), rect, radius, radius);
+        }
         rect.Inflate(.5, .5);
         dc.DrawRoundedRectangle(null, new Pen(Theme.Brush("#1A000000"), .5), rect, radius + .5, radius + .5);
     }

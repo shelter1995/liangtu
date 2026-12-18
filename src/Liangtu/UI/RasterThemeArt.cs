@@ -1,6 +1,5 @@
 namespace Liangtu;
 
-// Production sprites generated from the approved MiniMax Design concept boards.
 // Decode, crop and freeze once; animation only reuses retained drawing resources.
 internal static class RasterThemeArt
 {
@@ -9,7 +8,8 @@ internal static class RasterThemeArt
     static readonly Dictionary<string, BitmapSource[]> frames = new();
     static readonly string[] basicPegs = { "peg-closed", "peg-open" };
     static readonly string[] coloredPegs = { "peg-closed", "peg-open", "peg-closed-peach", "peg-open-peach", "peg-closed-butter", "peg-open-butter" };
-    public static bool Has(ThemeProfile profile) => profile.Id is "linen" or "color-play";
+    static readonly HashSet<string> themes = ThemeProfiles.All.Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
+    public static bool Has(ThemeProfile profile) => themes.Contains(profile.Id);
     internal static int DecodedCount => images.Count;
     internal static int DecodeOperations { get; private set; }
     internal static bool HasDecodedPegs(string theme) => images.Keys.Any(key => key.StartsWith(theme + "/peg-", StringComparison.Ordinal));
@@ -32,6 +32,9 @@ internal static class RasterThemeArt
     public static void WarmPhotos(ThemeProfile profile)
     {
         if (!Has(profile)) return;
+        // App.SetTheme refreshes even a hidden shelf with mounted cards.
+        // Reveal warms the shelf, and the first visible peg draws both poses.
+        if (Application.Current is App { Line: { IsVisible: false } }) return;
         WarmShelf(profile);
         foreach (var part in profile.Id == "color-play" ? coloredPegs : basicPegs) _ = Image(profile.Id, part);
     }
@@ -54,11 +57,27 @@ internal static class RasterThemeArt
             Viewport=new Rect(0,0,240,240), Stretch=Stretch.Fill };
         brush.Freeze(); surfaces.Add(theme,brush); return brush;
     }
-    public static Rect BasketMouth(ThemeProfile p) => p.Id=="linen" ? new Rect(14,26,36,16) : new Rect(14,23,36,15);
+    // Mouth rectangles include the image offset in the shelf's 64 x 76 coordinates.
+    public static Rect BasketMouth(ThemeProfile p) => p.Id switch {
+        "linen" => new(14,26,36,16),
+        "color-play" => new(14,23,36,15),
+        "walnut-study" or "retro-post" => new(14,32,36,12),
+        "celadon-tea" => new(14,34,36,12),
+        "cyanotype" => new(12,22,40,12),
+        "sky" => new(12,28,40,11),
+        "paper" => new(13,30,38,12),
+        "night" => new(12,26,40,14),
+        "porcelain" => new(14,24,36,15),
+        "darkroom" => new(13,18,38,15),
+        _ => throw new ArgumentOutOfRangeException(nameof(p))
+    };
     public static void Basket(DrawingContext dc, ThemeProfile p)
     {
         var image=Image(p.Id,"basket"); double height=64d*image.PixelHeight/image.PixelWidth;
-        dc.DrawImage(image,new Rect(0,4,64,height));
+        // The 512 x 544 sprites have a transparent top margin. Let the handle
+        // overlap the rope at y=4 while keeping the original two anchors.
+        var top = p.Id is "linen" or "color-play" ? 4 : 2;
+        dc.DrawImage(image,new Rect(0,top,64,height));
     }
     public static void Peg(DrawingContext dc, ThemeProfile p, double opening, int variant = 0)
     {

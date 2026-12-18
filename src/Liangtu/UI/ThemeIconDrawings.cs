@@ -1,5 +1,4 @@
-// Generated from Stitch project5482405501300014434, screen cb5ca87bcb5149d48ceb3c7e951b8683.
-// Edit scripts/import-stitch-icons.py or source SVG, not individual drawing calls.
+// Legacy cases from Stitch project5482405501300014434, screen cb5ca87bcb5149d48ceb3c7e951b8683.
 namespace Liangtu;
 internal static class ThemeIconDrawings
 {
@@ -341,9 +340,81 @@ internal static class ThemeIconDrawings
      dc.DrawRoundedRectangle(B("#F59E0B"),P("#FFFFFF",1,false),new Rect(8.8,2,2.8,6.2),0.6,0.6);
      dc.Pop();
      break;
-    default:throw new ArgumentOutOfRangeException(nameof(key));
+    default: units=DrawMaterial(dc,key); break;
    }
   }
   group.Freeze();return(group,units);
+ }
+ // Use the same silhouette for the two application sizes, with details
+ // simplified on the 32-unit grid. Tray outlines use physical pixel widths.
+ static double DrawMaterial(DrawingContext dc, string key)
+ {
+  var split = key.IndexOf("-tray-", StringComparison.Ordinal);
+  if (split < 0) split = key.LastIndexOf('-');
+  if (split <= 0) throw new ArgumentOutOfRangeException(nameof(key));
+  var family = key[..split];
+  var variant = key[(split+1)..];
+  var (tile, paper, ink, clip, bright) = family switch {
+   "walnut-study" => ("#332218", "#70422B", "#452718", "#E7AD5C", "#FFF0C8"),
+   "celadon-tea" => ("#DBEEE2", "#F9FFF3", "#215345", "#BF8943", "#DBFFF2"),
+   "cyanotype" => ("#0B203A", "#154F87", "#0A335C", "#7BCBFF", "#E0F6FF"),
+   "retro-post" => ("#F1D6AD", "#FFF6DE", "#692E22", "#C7402E", "#FFF3D9"),
+   _ => throw new ArgumentOutOfRangeException(nameof(key))
+  };
+  var size = variant switch {
+   "app" => 256, "small" => 32, "tray-light-16" or "tray-dark-16" => 16,
+   "tray-light-20" or "tray-dark-20" => 20, _ => throw new ArgumentOutOfRangeException(nameof(key))
+  };
+  bool tray = size < 32, detail = size == 256;
+  var edge = tray ? (variant.StartsWith("tray-light", StringComparison.Ordinal) ? ink : bright)
+                  : (family is "walnut-study" or "cyanotype" ? bright : ink);
+  var line = tray ? (size == 16 ? 3 : 2.5) : 1.25;
+  dc.PushTransform(new ScaleTransform(size/32d,size/32d));
+  if (!tray) dc.DrawRoundedRectangle(B(tile),null,new Rect(0,0,32,32),6,6);
+  void PathArt(string path, string color) => dc.DrawGeometry(B(color),null,Geometry.Parse(path));
+  void Stroke(string path, string color, double width) => dc.DrawGeometry(null,P(color,width,true),Geometry.Parse(path));
+  Stroke("M2 8 Q16 14 30 8",edge,tray ? line : 1.1);
+  var radius = family switch { "celadon-tea" => 4, "cyanotype" => .5, _ => 1.6 };
+  dc.DrawRoundedRectangle(B(paper),P(edge,line,false),new Rect(5,9,22,19),radius,radius);
+  switch (family) {
+   case "walnut-study":
+    // Open book, warm gilt page edges.
+    PathArt("M8 14 Q12 13 15.4 16 V24 Q12 21 8 22 Z M24 14 Q20 13 16.6 16 V24 Q20 21 24 22 Z",bright);
+    if (detail) {
+     Stroke("M7 11 H25 V26 H7 Z M9 23.5 Q12 23 15 25 M17 25 Q20 23 23 23.5",clip,.45);
+     PathArt("M19 15 L21 14.3 V20 L20 19 L19 20 Z","#AE4C2A");
+    }
+    break;
+   case "celadon-tea":
+    PathArt("M8 17 H24 Q23 24 16 24 Q9 24 8 17 Z","#387F69");
+    Stroke("M13 25 H19",ink,1.4);
+    PathArt("M16 16 Q16 12 23 12 Q21 16.8 16 16","#57955D");
+    if (detail) {
+     Stroke("M9 18 Q16 20 23 18","#B4E5CE",.7);
+     Stroke("M13 15 Q11 14 13 12.5","#94BDAF",.7);
+    }
+    break;
+   case "cyanotype":
+    Stroke("M10 25 L21 14",bright,tray ? 2 : 1.2);
+    PathArt("M13 22 Q8 21 9 16 Q14 16 13 22 M14 22 Q19 19 22 23 Q17 26 14 22 M17 18 Q13 17 14 13 Q18 13 17 18 M18 18 Q22 14 24 18 Q21 21 18 18 M19 16 Q19 11 24 12 Q24 16 19 16",bright);
+    if (detail) Stroke("M7 14 V11 H10 M22 26 H25 V23 M7 23 V26 H9",clip,.55);
+    break;
+   case "retro-post":
+    Stroke("M6 13 L16 21 L26 13",clip,tray ? 2.8 : 1.7);
+    dc.DrawEllipse(B(clip),null,new Point(16,21),2.7,2.7);
+    if (detail) {
+     Stroke("M7 26 L12 21 M20 21 L25 26","#CA9158",.65);
+     dc.DrawEllipse(null,P(bright,.45,false),new Point(16,21),1.65,1.65);
+     for(int x=8;x<26;x+=4) Stroke($"M{x} 11 h1",clip,.7);
+    }
+    break;
+  }
+  dc.PushTransform(new RotateTransform(family=="retro-post" ? -11 : 9,16,7));
+  dc.DrawRoundedRectangle(B(clip),P(edge,tray ? 1.65 : .8,false),new Rect(13.5,2,5,10),1,1);
+  if (!tray) dc.DrawEllipse(B(ink),null,new Point(16,7),1,1);
+  if (detail) Stroke("M14.7 3.5 V10.5",bright,.45);
+  dc.Pop();
+  dc.Pop();
+  return size;
  }
 }
