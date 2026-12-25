@@ -8,8 +8,9 @@ public sealed class Photo : System.ComponentModel.INotifyPropertyChanged
 {
     public string Path { get; init; } = "";
     public bool Offline { get; internal set; }
+    internal (int width, int height)? CachedPixelSize { get; set; }
     BitmapSource image = null!;
-    public BitmapSource Image { get => image; set { image = value; ThumbnailWidth = value.PixelWidth; ThumbnailHeight = value.PixelHeight; PropertyChanged?.Invoke(this, new(nameof(Image))); } }
+    public BitmapSource Image { get => image; set { CachedPixelSize = null; image = value; ThumbnailWidth = value.PixelWidth; ThumbnailHeight = value.PixelHeight; PropertyChanged?.Invoke(this, new(nameof(Image))); } }
     internal int ThumbnailWidth { get; private set; } = 32;
     internal int ThumbnailHeight { get; private set; } = 24;
     internal int ThumbnailGeneration { get; set; }
@@ -108,6 +109,7 @@ public sealed class Store
     internal async Task<bool> FinishCopyBeforeExit()
     {
         exitRequested = true;
+        if (pendingPersist != null) Persist();
         if (copyCompletion != null) await copyCompletion.Task;
         var safe = true;
         // The latest request may have failed before replacing an older published
@@ -319,10 +321,19 @@ public sealed class Store
         Items.Add(photo);
         return true;
     }
-    public void TakeDown(Photo p, bool quiet = false)
+    DispatcherOperation? pendingPersist;
+    public void TakeDown(Photo p, bool quiet = false) => TakeDown(p, quiet, deferSave: false);
+    internal void TakeDown(Photo p, bool quiet, bool deferSave)
     {
         if (!RemoveFromLine(p, quiet)) return;
-        Persist();
+        if (deferSave && !exitRequested) {
+            // Notify the shelf now. A subsequent synchronous persist (including
+            // shutdown) supersedes this pending write with the latest state.
+            pendingPersist ??= Dispatcher.CurrentDispatcher.InvokeAsync(() => {
+                pendingPersist = null;
+                Persist();
+            }, DispatcherPriority.Background);
+        } else Persist();
         Changed?.Invoke(null);
     }
     bool RemoveFromLine(Photo p, bool quiet)
@@ -461,6 +472,8 @@ public sealed class Store
     internal int PersistCount { get; private set; }
     public void Persist()
     {
+        pendingPersist?.Abort();
+        pendingPersist = null;
         PersistCount++;
         settings.Items = Items.Select(p => p.Path).ToList();
         settings.Collection = Collection.Select(p => p.Path).ToList();

@@ -15,21 +15,39 @@ public sealed partial class App
         basket.Closed += (_, _) => basket = null;
         WindowPresenter.Show(basket, Line.Screen);
     }
-    public void Pin(Photo photo)
+    public void Pin(Photo photo) => Pin(photo, fromPeg: false);
+    internal void Pin(Photo photo, bool fromPeg, PinnedImageWindow? ready = null, PinAppearance? prepared = null)
     {
-        if (WorkBlocked || photo.Video || Settings.GameDoNotDisturb || !File.Exists(photo.Path)) return;
-        if (pins.TryGetValue(photo.Path, out var existing)) { existing.Show(); existing.Activate(); return; }
-        try
-        {
-            var window = new PinnedImageWindow(this, photo);
+        var window = ready;
+        try {
+            if (WorkBlocked || photo.Video || Settings.GameDoNotDisturb || (fromPeg ? photo.Offline || !Store.Items.Contains(photo) : !File.Exists(photo.Path))) {
+                ready?.CloseWithoutReturn();
+                return;
+            }
+            if (pins.TryGetValue(photo.Path, out var existing)) {
+                ready?.CloseWithoutReturn();
+                existing.Show(); existing.Activate();
+                return;
+            }
+            window ??= new PinnedImageWindow(this, photo);
             pins.Add(photo.Path, window);
-            window.Closed += (_, _) => { pins.Remove(photo.Path); if (window.ReturnOnClose && !exiting && Store.Collection.Contains(photo) && File.Exists(photo.Path)) ReturnToLine(photo, window.LastPictureBounds); };
-            window.ShowOn(Line.Screen,Line.CanPinTransfer(photo));
-            window.UpdateLayout();
-            if (window.PictureBounds() is not Rect destination || !Line.PreparePinTransfer(photo, destination, window.FinishTransfer,window.CaptureAppearance(false),window.PresentTransferDestination,()=>{var look=window.CaptureAppearance(false);return(look,window.PictureBounds());})) window.FinishTransfer();
-            Store.TakeDown(photo);
+            window.Closed += (_, _) => {
+                pins.Remove(photo.Path);
+                if (window.ReturnOnClose && !exiting && Store.Collection.Contains(photo) && File.Exists(photo.Path))
+                    ReturnToLine(photo, window.LastPictureBounds);
+            };
+            if (ready == null) window.ShowOn(Line.Screen, Line.CanPinTransfer(photo));
+            else window.AcceptHold();
+            if (!window.IsArrangeValid) window.UpdateLayout();
+            var destination = window.PictureBounds();
+            if (destination is not Rect bounds || !Line.PreparePinTransfer(photo, bounds, window.FinishTransfer,
+                prepared ?? window.CaptureAppearance(false), window.PresentTransferDestination,
+                () => (window.CaptureAppearance(false),window.PictureBounds()))) window.FinishTransfer();
+            Store.TakeDown(photo, quiet: false, deferSave: fromPeg);
+        } catch (Exception e) {
+            window?.CloseWithoutReturn();
+            ReportBackgroundError("无法打开贴图：" + e.Message);
         }
-        catch (Exception e) { ReportBackgroundError("无法打开贴图：" + e.Message); }
     }
     internal async Task ReturnToLineRange(Photo[] selected)
     {

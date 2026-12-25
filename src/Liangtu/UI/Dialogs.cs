@@ -6,15 +6,15 @@ public sealed partial class App
     {
         var window = new Window { Title = "关于晾图", Width = 480, SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize };
         Theme.WindowStyle(window);
-        var panel = new StackPanel { Margin = new Thickness(28) };
+        var panel = new StackPanel { Margin = new Thickness(20) };
         var header = new DockPanel { Margin = new Thickness(0, 0, 0, 24) };
         header.Children.Add(new Image { Source = Theme.AppImage, Width = 64, Height = 64, Margin = new Thickness(0, 0, 18, 0) });
         var heading = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        heading.Children.Add(Theme.Text("晾图", 28));
-        heading.Children.Add(Theme.Text("截图，挂起来晾着。", 13, Theme.Muted));
+        heading.Children.Add(Theme.Heading("晾图"));
+        heading.Children.Add(Theme.Text("截图，挂起来晾着。", 12, Theme.Muted));
         header.Children.Add(heading); panel.Children.Add(header);
         panel.Children.Add(Theme.Text($"版本 {typeof(App).Assembly.GetName().Version?.ToString(3)}  ·  Windows", 14));
-        var description = Theme.Text("让截图留在手边。复制、标注、拖拽分享，\n都在屏幕上方的一根绳子上。", 13, Theme.Muted);
+        var description = Theme.Text("让截图留在手边。复制、标注、拖拽分享，\n都在屏幕上方的一根绳子上。", 12, Theme.Muted);
         description.LineHeight = 24; description.Margin = new Thickness(0, 12, 0, 18); panel.Children.Add(description);
         panel.Children.Add(new Border { Height = 1, Background = Theme.Outline, Margin = new Thickness(0, 0, 0, 18) });
         var credits = Theme.Text("基于 Alejandro Buján 的 Tendedero v1.6.0\nWindows 个人移植版 · MIT 许可\n图片本地处理，无账户或遥测；手动检查 Windows 更新。", 12, Theme.Muted);
@@ -36,9 +36,9 @@ public sealed partial class App
         uint candidateKey = capture ? Settings.CaptureHotkeyKey : Settings.HotkeyKey;
         uint candidateMods = capture ? Settings.CaptureHotkeyModifiers : Settings.HotkeyModifiers;
         bool shortcutsSuspended = false;
-        var panel = new StackPanel { Margin = new Thickness(28) };
-        panel.Children.Add(Theme.Text(capture ? "框选截图" : "显示 / 隐藏晾衣绳", 22));
-        var hint = Theme.Text("点击下方输入框，然后按下希望使用的组合键。", 13, Theme.Muted);
+        var panel = new StackPanel { Margin = new Thickness(20) };
+        panel.Children.Add(Theme.Heading(capture ? "框选截图" : "显示 / 隐藏晾衣绳"));
+        var hint = Theme.Text("点击下方输入框，然后按下希望使用的组合键。", 12, Theme.Muted);
         hint.Margin = new Thickness(0, 10, 0, 20); panel.Children.Add(hint);
         var input = new TextBox { IsReadOnly = true, Text = ShortcutLabel(candidateMods, candidateKey), FontSize = 20, Padding = new Thickness(16), HorizontalContentAlignment = HorizontalAlignment.Center };
         System.Windows.Automation.AutomationProperties.SetName(input, "录制快捷键");

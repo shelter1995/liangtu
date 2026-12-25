@@ -473,7 +473,7 @@ public sealed class LineWindow : Window
         if (sender != null && !IsVisible) return;
         var anchor = Canvas.GetLeft(basketButton) + basketButton.Width/2;
         basketFollow.Y = Rope.Offset(anchor, LayoutWidth, rope.Deflection);
-        basketArt.Sway = IsVisible && SystemParameters.ClientAreaAnimation ? Math.Sin(clock.Elapsed.TotalSeconds * 1.45) * 1.2 : 0;
+        if (ActiveTransferCount == 0) basketArt.Sway = IsVisible && SystemParameters.ClientAreaAnimation ? Math.Sin(clock.Elapsed.TotalSeconds * 1.45) * 1.2 : 0;
         foreach (var card in cards.Values)
             card.FollowRope(Rope.Offset(Canvas.GetLeft(card) + LineMotion.Reflow(card).X + 125, LayoutWidth, rope.Deflection));
     }
@@ -584,7 +584,7 @@ public sealed class LineWindow : Window
         var target = pinning ? new Rect(line.PointFromScreen(pinTarget.target.TopLeft), line.PointFromScreen(pinTarget.target.BottomRight)) : mouth;
         if (from.Width < 1 || from.Height < 1) { line.Children.Remove(card); if (pinning) pinTarget.complete(); return; }
         if(pinning) {
-            var desktop=new DesktopTransfer(card.Photo.Image,this,card.ImageScreenPose(),ArrivalPose.FromRect(pinTarget.target),card.ImageSize,card.FrameVariant,pinTarget.appearance,pinTarget.refresh);
+            var desktop=new DesktopTransfer(card.Photo.Image,this,card.ImageScreenPose(),ArrivalPose.FromRect(pinTarget.target),card.ImageSize,card.FrameVariant,pinTarget.appearance,pinTarget.refresh,card.TakePreparedFlight());
             var destinationReady=false;
             void CompleteDestination() { if(destinationReady)return;destinationReady=true;pinTarget.complete(); }
             desktopFlights[desktop]=()=>{line.Children.Remove(card);CompleteDestination();};

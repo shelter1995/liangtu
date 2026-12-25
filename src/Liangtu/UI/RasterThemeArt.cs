@@ -1,13 +1,14 @@
 namespace Liangtu;
 
+internal enum PegLayer { Full, Back, Front }
+
 // Decode, crop and freeze once; animation only reuses retained drawing resources.
 internal static class RasterThemeArt
 {
     static readonly Dictionary<string, BitmapSource> images = new();
     static readonly Dictionary<string, ImageBrush> surfaces = new();
     static readonly Dictionary<string, BitmapSource[]> frames = new();
-    static readonly string[] basicPegs = { "peg-closed", "peg-open" };
-    static readonly string[] coloredPegs = { "peg-closed", "peg-open", "peg-closed-peach", "peg-open-peach", "peg-closed-butter", "peg-open-butter" };
+    static readonly string[] pegNames = { "peg-closed", "peg-closed-peach", "peg-closed-butter" };
     static readonly HashSet<string> themes = ThemeProfiles.All.Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
     public static bool Has(ThemeProfile profile) => themes.Contains(profile.Id);
     internal static int DecodedCount => images.Count;
@@ -33,10 +34,13 @@ internal static class RasterThemeArt
     {
         if (!Has(profile)) return;
         // App.SetTheme refreshes even a hidden shelf with mounted cards.
-        // Reveal warms the shelf, and the first visible peg draws both poses.
+        // Reveal warms the shelf, and the first visible peg draws both blades.
         if (Application.Current is App { Line: { IsVisible: false } }) return;
         WarmShelf(profile);
-        foreach (var part in profile.Id == "color-play" ? coloredPegs : basicPegs) _ = Image(profile.Id, part);
+        for (int i = 0; i < (profile.Id == "color-play" ? pegNames.Length : 1); i++) {
+            _ = Image(profile.Id, pegNames[i] + "-back");
+            _ = Image(profile.Id, pegNames[i] + "-front");
+        }
     }
     public static void ReleasePhotoArtwork(ThemeProfile profile)
     {
@@ -79,17 +83,26 @@ internal static class RasterThemeArt
         var top = p.Id is "linen" or "color-play" ? 4 : 2;
         dc.DrawImage(image,new Rect(0,top,64,height));
     }
-    public static void Peg(DrawingContext dc, ThemeProfile p, double opening, int variant = 0)
+    public static void Peg(DrawingContext dc, ThemeProfile p, double opening, int variant = 0, PegLayer layer = PegLayer.Full)
     {
-        var suffix=p.Id=="color-play" ? (((variant%3+3)%3) switch { 1=>"-peach",2=>"-butter",_=>"" }) : "";
-        _=Image(p.Id,"peg-closed"+suffix); _=Image(p.Id,"peg-open"+suffix);
-        opening=Math.Clamp(opening,0,1);
-        void Draw(string part,double opacity) {
-            if(opacity<=0) return;
-            var image=Image(p.Id,part+suffix); double width=38d*image.PixelWidth/image.PixelHeight;
-            dc.PushOpacity(opacity); dc.DrawImage(image,new Rect(13-width/2,1,width,38)); dc.Pop();
+        var name = pegNames[p.Id == "color-play" ? (variant % 3 + 3) % 3 : 0];
+        var (px, py, rear, front) = p.Id switch {
+            "color-play" => (.42, .16, -1.5, 8.0),
+            "linen" => (.72, .52, -6.5, 8.5),
+            _ => (.56, .51, -7.5, 7.5)
+        };
+        opening = Math.Clamp(opening, 0, 1);
+        void Blade(string suffix, double angle)
+        {
+            var image = Image(p.Id, name + suffix);
+            double width = 38d * image.PixelWidth / image.PixelHeight;
+            var rect = new Rect(13 - width / 2, 1, width, 38);
+            if (opening > 0) dc.PushTransform(new RotateTransform(angle * opening, rect.X + width * px, rect.Y + 38 * py));
+            dc.DrawImage(image, rect);
+            if (opening > 0) dc.Pop();
         }
-        Draw("peg-closed",1-opening); Draw("peg-open",opening);
+        if (layer != PegLayer.Front) Blade("-back", rear);
+        if (layer != PegLayer.Back) Blade("-front", front);
     }
     static readonly Dictionary<string, Pen> ropes=new();
     public static void Rope(DrawingContext dc, Geometry curve, ThemeProfile p)
@@ -146,7 +159,13 @@ internal static class RasterThemeArt
         // GlassBorder is also used for status labels. Preserve the original
         // opaque paper backing; a transparent sprite opening must not expose
         // arbitrary desktop pixels behind copied/empty-state text.
-        if(dx[2]>dx[1] && dy[2]>dy[1]) dc.DrawRectangle(ThemeArtwork.Color(p,"FrameFill"),null,new Rect(dx[1],dy[1],dx[2]-dx[1],dy[2]-dy[1]));
+        // Linen grain has small alpha variations. Extend its paper backing
+        // under the grain, leaving the outer torn edge and Sky glass intact.
+        if (p.Id == "linen" && rect.Width > 4 && rect.Height > 4) {
+            var backing = rect;
+            backing.Inflate(-2, -2);
+            dc.DrawRectangle(ThemeArtwork.Color(p,"FrameFill"), null, backing);
+        } else if(dx[2]>dx[1] && dy[2]>dy[1]) dc.DrawRectangle(ThemeArtwork.Color(p,"FrameFill"),null,new Rect(dx[1],dy[1],dx[2]-dx[1],dy[2]-dy[1]));
         for(int y=0;y<3;y++) for(int x=0;x<3;x++) {
             if(x==1&&y==1) continue; // The screenshot owns the transparent center.
             if(dx[x+1]>dx[x]&&dy[y+1]>dy[y]) dc.DrawImage(slices[y*3+x],new Rect(dx[x],dy[y],dx[x+1]-dx[x],dy[y+1]-dy[y]));

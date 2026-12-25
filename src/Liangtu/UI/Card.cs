@@ -13,11 +13,20 @@ public sealed class Card : Canvas
         Width = 44, Height = 20, VerticalAlignment = VerticalAlignment.Top, HorizontalAlignment = HorizontalAlignment.Center,
         Margin = new Thickness(0, 19, 0, 0), Background = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0)), Visibility = Visibility.Hidden
     };
-    readonly ClothesPegVisual peg = new();
+    readonly ClothesPegVisual pegBack = new() { Layer = PegLayer.Back };
+    readonly ClothesPegVisual pegFront = new() { Layer = PegLayer.Front };
+    readonly TranslateTransform slack = new();
+    readonly RectangleGeometry backClip = new();
     readonly PegHold pegHold = new();
-    readonly DispatcherTimer pegTimer = new() { Interval = TimeSpan.FromMilliseconds(20) };
+    readonly DispatcherTimer pegTimer = new() { Interval = TimeSpan.FromMilliseconds(16) };
     Point pegDown;
-    int pegGeneration;
+    Task<bool>? pixelRead;
+    double holdStart;
+    bool preparing, preparationFailed;
+    PinnedImageWindow? standby;
+    ArrivalFlight? warmFlight;
+    PinAppearance? warmAppearance;
+    ThemeProfile? warmTheme;
     bool pegCommitted, transferring;
     Rect? arrivalOrigin;
     bool arrivalOriginMeasured;
@@ -69,29 +78,52 @@ public sealed class Card : Canvas
         content.Children.Add(imageEdge);
         frame = Theme.Glass(content);
         var variant = frameVariant = (int)(Photo.Path.Aggregate(0u, (hash, c) => hash * 31 + c) % 3);
-        if(frame is GlassBorder artwork) artwork.ArtVariant = variant; peg.Variant = variant;
+        if(frame is GlassBorder artwork) artwork.ArtVariant = variant;
+        pegBack.Variant = pegFront.Variant = variant;
         frame.Shadow();
-        frame.RenderTransform = new TransformGroup { Children = { density, scale, flightScale, fall } };
+        frame.RenderTransform = new TransformGroup { Children = { density, scale, flightScale, fall, slack } };
         frame.RenderTransformOrigin = new Point(.5, 0);
         frame.HorizontalAlignment = HorizontalAlignment.Center;
         frame.VerticalAlignment = VerticalAlignment.Top;
         frame.Margin = new Thickness(0, 14, 0, 0);
+        // The 40 DIP blade is centered within the 42 DIP hit target at -10.
+        pegBack.VerticalAlignment = VerticalAlignment.Top;
+        pegBack.HorizontalAlignment = HorizontalAlignment.Center;
+        pegBack.Margin = new Thickness(0, -9, 0, 0);
+        pegBack.RenderTransform = pegArrival;
+        pegBack.SetBinding(ClothesPegVisual.OpeningProperty, new System.Windows.Data.Binding(nameof(ClothesPegVisual.Opening)) { Source = pegFront });
+        // Keep the established frame, pin and action indices for consumers.
+        // WPF paints the rear blade before the frame regardless of insertion.
+        Panel.SetZIndex(pegBack, -2);
         group.Children.Add(frame);
         Children.Add(group);
         group.RenderTransform = new TransformGroup { Children = { rotate } };
         rotate.CenterX = 125;
         rotate.CenterY = 0;
-        pin = new Border { Width = 32, Height = 42, Background = Brushes.Transparent, Margin = new Thickness(0, -10, 0, 0), VerticalAlignment = VerticalAlignment.Top, HorizontalAlignment = HorizontalAlignment.Center, Child = peg };
+        pin = new Border { Width = 32, Height = 42, Background = Brushes.Transparent, Margin = new Thickness(0, -10, 0, 0), VerticalAlignment = VerticalAlignment.Top, HorizontalAlignment = HorizontalAlignment.Center, Child = pegFront };
         pin.RenderTransform = pegArrival;
+        pegBack.SetBinding(OpacityProperty, new System.Windows.Data.Binding(nameof(Opacity)) { Source = pin });
         group.Children.Add(pin);
         pin.IsHitTestVisible = !photo.Video;
         pin.Cursor = Cursors.Hand;
         pin.ToolTip = "长按夹子 · 松开并钉在桌面";
-        pin.MouseLeftButtonDown += (_, e) => { if (!transferring && !app.Settings.GameDoNotDisturb) { gesture.Cancel(); pegDown = e.GetPosition(pin); pegHold.Begin(clock.Elapsed.TotalSeconds); pin.CaptureMouse(); pegTimer.Start(); } e.Handled = true; };
+        pin.MouseLeftButtonDown += (_, e) => {
+            e.Handled = true;
+            if (transferring || app.Settings.GameDoNotDisturb || !pin.CaptureMouse()) return;
+            gesture.Cancel();
+            pegDown = e.GetPosition(pin);
+            BeginPegHold();
+        };
         pin.MouseLeftButtonUp += (_, e) => { if (!pegCommitted) CancelPegHold(); pin.ReleaseMouseCapture(); e.Handled = true; };
         pin.MouseMove += (_, e) => { if (pegHold.Active) { pegHold.Move((e.GetPosition(pin) - pegDown).Length); if (!pegHold.Active) CancelPegHold(); } };
         pin.LostMouseCapture += (_, _) => { if (!pegCommitted) CancelPegHold(); };
-        pegTimer.Tick += (_, _) => { if (pegHold.Complete(clock.Elapsed.TotalSeconds)) { pegTimer.Stop(); CommitPegHold(); } };
+        pegTimer.Tick += (_, _) => {
+            if (preparing || !pegHold.Active) return;
+            var now = clock.Elapsed.TotalSeconds;
+            if (pegHold.Complete(now)) CommitPegHold();
+            else if (now - holdStart >= .1 && pixelRead is { IsCompletedSuccessfully: true, Result: true })
+                PreparePin(now - holdStart);
+        };
         cross = CornerAction("M4,14 L4,20 L20,20 L20,14 M12,3 L12,15 M7,10 L12,15 L17,10");
         cross.ToolTip = "取下放篮子（保留文件）";
         cross.Width = 24;
@@ -118,6 +150,7 @@ public sealed class Card : Canvas
         // A layered HWND passes fully transparent pixels through to the desktop.
         Panel.SetZIndex(cornerBridge, -1);
         group.Children.Add(cornerBridge);
+        group.Children.Add(pegBack);
         if (photo.Video)
         {
             var play = Theme.Glass(new TextBlock { Text = "▶", FontSize = 12, Foreground = Theme.Ink, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }, 14, 0);
@@ -145,7 +178,7 @@ public sealed class Card : Canvas
         Resize();
         if (arrivalPending) { frame.Opacity = 0; IsHitTestVisible = false; }
         Loaded += (_, _) => SetRenderingActive(IsVisible);
-        IsVisibleChanged += (_, _) => { if (!IsVisible) { if(quickReturn)FinishArrival();else CancelArrivalFlight(); } SetRenderingActive(IsLoaded && IsVisible); };
+        IsVisibleChanged += (_, _) => { if (!IsVisible) { if (pegHold.Active) CancelPegHold(); if(quickReturn)FinishArrival();else CancelArrivalFlight(); } SetRenderingActive(IsLoaded && IsVisible); };
         Unloaded += (_, _) => { CancelArrivalFlight(); returnAppearance=null; CancelInput(); SetRenderingActive(false); gesture.Cancel(); };
     }
     void BindCorner(Border button, Action action)
@@ -171,11 +204,12 @@ public sealed class Card : Canvas
     {
         if (RenderingAttached == active) return;
         RenderingAttached = active;
+        if (active && !Photo.Video) Theme.WarmPinControls();
         if (active) CompositionTarget.Rendering += Render; else CompositionTarget.Rendering -= Render;
     }
     public void Resize(double? adjustedScale = null)
     {
-        peg.InvalidateVisual();
+        pegBack.InvalidateVisual(); pegFront.InvalidateVisual();
         var previousWidth = frame.Width; var previousHeight = frame.Height;
         if (adjustedScale is double value) displayScale = value;
         image.Source = Photo.Image;
@@ -315,7 +349,7 @@ public sealed class Card : Canvas
                 var phase = quickReturn?ArrivalPhase.PinReturn(elapsed):ArrivalPhase.At(elapsed);
                 if (phase.PictureVisible) Photo.ArrivalStarted = true;
                 pegArrival.Y = phase.PegOffset;
-                peg.BeginAnimation(ClothesPegVisual.OpeningProperty, null); peg.Opening = phase.PegOpen;
+                pegFront.BeginAnimation(ClothesPegVisual.OpeningProperty, null); pegFront.Opening = phase.PegOpen;
                 frame.Opacity = phase.PictureVisible ? 1 : 0;
                 var destination = new Rect((250 - CardWidth) / 2, 14, CardWidth, CardHeight);
                 Rect source;
@@ -378,6 +412,14 @@ public sealed class Card : Canvas
             rotate.Angle = Photo.Tilt + 6 * ease;
             Opacity = 1 - v * v * (3 - 2 * v);
         }
+        // The top edge may be translucent (glass, paper grain). Keep the
+        // rear blade out of that band without opacifying the glass itself.
+        if (frame.Opacity > 0 && !transferring) {
+            var bottom = frame.Margin.Top - pegBack.Margin.Top + fall.Y + slack.Y - pegArrival.Y;
+            var clip = new Rect(-10, -10, 46, Math.Max(0, bottom + 10));
+            if (backClip.Rect != clip) backClip.Rect = clip;
+            if (pegBack.Clip != backClip) pegBack.Clip = backClip;
+        } else if (frame.Opacity == 0) pegBack.Clip = null;
         if(arrivalFlight?.HasPresented==true || !arrivalPending&&frame.Opacity>.99) app.Line.ArrivalPresented(Photo,e);
     }
     static double SpringDisplacement(double amount, double stiffness, double damping, double t)
@@ -394,7 +436,7 @@ public sealed class Card : Canvas
         returnAppearance=null;
         Photo.ArrivalStarted = true;
         flightScale.ScaleX = flightScale.ScaleY = 1; fall.X = fall.Y = 0;
-        pegArrival.Y = 0; peg.Opening = 0; frame.Opacity = 1;
+        pegArrival.Y = 0; pegFront.Opening = 0; frame.Opacity = 1;
         nudgeStart = clock.Elapsed.TotalSeconds; nudgeFrom = nudgeAmount = 0; rotate.Angle = Photo.Tilt;
         IsHitTestVisible = true;
     }
@@ -440,29 +482,127 @@ public sealed class Card : Canvas
         fallingAt = clock.Elapsed.TotalSeconds;
         IsHitTestVisible = false;
     }
+    internal long QualifiedTimestamp { get; private set; }
+    internal void BeginPegHold()
+    {
+        QualifiedTimestamp = 0;
+        preparationFailed = false;
+        pegHold.Begin(holdStart = clock.Elapsed.TotalSeconds);
+        if (pixelRead?.IsCompleted != false) pixelRead = ReadPixelSize();
+        if (SystemParameters.ClientAreaAnimation) {
+            pegFront.Open(.58, PegHold.Duration);
+            Theme.Animate(slack, TranslateTransform.YProperty, 2.5, PegHold.Duration);
+        }
+        pegTimer.Start();
+    }
+    async Task<bool> ReadPixelSize()
+    {
+        var version = Photo.Image;
+        if (Photo.CachedPixelSize != null) return await Task.Run(() => File.Exists(Photo.Path));
+        try {
+            var size = await Task.Run(() => {
+                using var stream = File.OpenRead(Photo.Path);
+                var source = BitmapDecoder.Create(stream, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None).Frames[0];
+                return (source.PixelWidth, source.PixelHeight);
+            });
+            if (ReferenceEquals(version, Photo.Image)) Photo.CachedPixelSize = size;
+        } catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException or UnauthorizedAccessException) {
+            return false;
+        } catch (Exception e) when (e is IOException or NotSupportedException or ArgumentException or FormatException or System.Runtime.InteropServices.COMException) {
+            // A busy or unavailable original can still use the mounted preview.
+        }
+        return true;
+    }
+    void PreparePin(double elapsed)
+    {
+        if (preparationFailed || warmFlight != null || !app.Line.CanPinTransfer(Photo) || app.WorkBlocked || Photo.Offline) return;
+        preparing = true;
+        try {
+            if (standby == null) {
+                warmTheme = Theme.Current;
+                standby = new PinnedImageWindow(app, Photo);
+                standby.PrepareForHold(app.Line.Screen);
+            } else if (elapsed >= .24 && standby.IsStandby) {
+                // Spread HWND creation over separate ticks. Retain the real
+                // destination chrome, but sample the source again at release.
+                warmAppearance = standby.CaptureAppearance(false);
+                if (warmAppearance == null || standby.PictureBounds() is not Rect bounds) return;
+                warmFlight = new ArrivalFlight(Photo.Image, app.Line, ImageScreenPose(),
+                    ArrivalPose.FromRect(bounds), ImageSize, frameVariant, warmAppearance);
+                warmFlight.PrepareHidden();
+            }
+        } catch (Exception error) {
+            preparationFailed = true;
+            Debug.WriteLine(error);
+            ReleaseStandby();
+        } finally {
+            preparing = false;
+            if (!pegHold.Active) ReleaseStandby();
+        }
+    }
+    void ReleaseStandby()
+    {
+        var flight = warmFlight;
+        var window = standby;
+        warmFlight = null;
+        standby = null;
+        warmAppearance = null;
+        warmTheme = null;
+        flight?.Close();
+        window?.CloseWithoutReturn();
+    }
+    internal ArrivalFlight? TakePreparedFlight()
+    {
+        var flight = warmFlight;
+        warmFlight = null;
+        return flight;
+    }
     void CancelPegHold()
     {
-        ++pegGeneration; pegTimer.Stop(); pegHold.Cancel(); pegCommitted = false;
+        var active = pegTimer.IsEnabled;
+        pegTimer.Stop(); pegHold.Cancel();
+        if (!preparing && !pegCommitted) ReleaseStandby();
         if (Mouse.Captured == pin) pin.ReleaseMouseCapture();
-        if (!transferring) peg.Open(false);
+        if (active && !transferring && !pegCommitted) ResetPeg();
+    }
+    void ResetPeg()
+    {
+        pegFront.Open(0, .15);
+        Theme.Animate(slack, TranslateTransform.YProperty, 0, .15);
     }
     void CommitPegHold()
     {
-        if (!IsLoaded || app.Settings.GameDoNotDisturb || transferring) { CancelPegHold();return; }
-        ++pegGeneration; pegCommitted = true; peg.Open(true);
-        if (Mouse.Captured == pin) pin.ReleaseMouseCapture();
-        pegCommitted = false; app.Pin(Photo);
+        if (!IsLoaded || app.Settings.GameDoNotDisturb || transferring) { CancelPegHold(); return; }
+        pegTimer.Stop();
+        QualifiedTimestamp = Stopwatch.GetTimestamp();
+        pegCommitted = true;
+        pegFront.Open(1, .14);
+        try {
+            if (Mouse.Captured == pin) pin.ReleaseMouseCapture();
+            if (pixelRead is { IsCompletedSuccessfully: true, Result: false }) return;
+            if (standby != null && (!standby.Matches(Photo) || warmTheme != Theme.Current || !app.Line.CanPinTransfer(Photo)))
+                ReleaseStandby();
+            var ready = standby;
+            standby = null;
+            app.Pin(Photo, fromPeg: true, ready, warmAppearance);
+        } finally {
+            pegCommitted = false;
+            ReleaseStandby();
+            if (!transferring) ResetPeg();
+        }
     }
     internal Rect FrameBounds(Visual ancestor) => frame.TransformToAncestor(ancestor).TransformBounds(new Rect(frame.RenderSize));
     internal Size ImageSize => image.RenderSize;
     internal int FrameVariant => frameVariant;
     internal void HideTransferPicture()
     {
+        pegBack.Clip = null;
         foreach(var element in new FrameworkElement[]{frame,cross,trash,copied}) { element.BeginAnimation(OpacityProperty,null);element.Opacity=0; }
     }
     internal void BeginTransferOut(bool holdPicture=false)
     {
-        CancelInput(); transferring = true; IsHitTestVisible = false; peg.Open(true);
+        transferring = true; CancelInput(); IsHitTestVisible = false;
+        if (!pegCommitted) pegFront.Open(1);
         if(!holdPicture) foreach (var element in new FrameworkElement[] { frame, cross, trash, copied }) element.BeginAnimation(OpacityProperty, new DoubleAnimation(0, TimeSpan.FromSeconds(.04)) { BeginTime = TimeSpan.FromSeconds(.14) });
         pin.BeginAnimation(OpacityProperty, new DoubleAnimation(0, TimeSpan.FromSeconds(.14)) { BeginTime = TimeSpan.FromSeconds(.2) });
     }

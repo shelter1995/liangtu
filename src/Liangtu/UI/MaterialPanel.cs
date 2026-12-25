@@ -10,16 +10,12 @@ internal sealed class MaterialPanel : Border
         var drawing=new DrawingGroup();using(var dc=drawing.Open()) OnRender(dc);
         var snapshot=drawing.CloneCurrentValue();if(snapshot.CanFreeze)snapshot.Freeze();return snapshot;
     }
-    static readonly Brush linenGrain = CreateGrain();
-    static Brush CreateGrain()
+    static readonly Pen glint = TopEdge();
+    static Pen TopEdge()
     {
-        var group=new DrawingGroup(); var random=new Random(317);
-        using(var dc=group.Open()) for(int i=0;i<160;i++) {
-            var x=random.NextDouble()*64; var y=random.NextDouble()*64;
-            dc.DrawLine(new Pen(i%3==0?Theme.Brush("#448A7158"):Theme.Brush("#88FFFFFF"),.35),new Point(x,y),new Point(x+.8+random.NextDouble()*1.6,y+.4));
-        }
-        var brush=new DrawingBrush(group) { TileMode=TileMode.Tile, ViewportUnits=BrushMappingMode.Absolute, Viewport=new Rect(0,0,64,64), Stretch=Stretch.None };
-        brush.Freeze(); return brush;
+        var pen = new Pen(Theme.Brush("#22FFFFFF"), 1);
+        pen.Freeze();
+        return pen;
     }
     protected override void OnRender(DrawingContext dc)
     {
@@ -27,8 +23,13 @@ internal sealed class MaterialPanel : Border
         var w=ActualWidth; var h=ActualHeight;
         if(w<4 || h<4 || SystemParameters.HighContrast) return;
         var p=Theme.Current;
+        if (p.Id is "sky" or "night") {
+            var inset = CornerRadius.TopLeft + 1;
+            if (w > 2 * inset) dc.DrawLine(glint, new(inset,1.5), new(w-inset,1.5));
+            return;
+        }
         dc.PushClip(new RectangleGeometry(new Rect(1,1,w-2,h-2),CornerRadius.TopLeft,CornerRadius.TopLeft));
-        var texture = TryFindResource("ThemeSurfaceTexture") as Brush ?? (p.Id == "linen" ? linenGrain : null);
+        var texture = TryFindResource("ThemeSurfaceTexture") as Brush;
         if (texture != null) {
             dc.PushOpacity(TextureOpacity(p));
             dc.DrawRectangle(texture, null, new Rect(1,1,w-2,h-2));
@@ -73,6 +74,6 @@ internal sealed class MaterialPanel : Border
     }
 
     internal static double TextureOpacity(ThemeProfile p) => p.Id switch {
-        "linen" => .22, "color-play" => .09, _ => p.Dark ? .18 : .16
+        "sky" or "night" => 0, "linen" => .08, "color-play" => .05, _ => p.Dark ? .07 : .06
     };
 }

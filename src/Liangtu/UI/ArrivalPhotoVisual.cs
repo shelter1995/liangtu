@@ -1,4 +1,3 @@
-using System.Windows.Media.Effects;
 namespace Liangtu;
 
 // Shares the resting card's frame renderer and keeps photograph pixels separate
@@ -7,80 +6,130 @@ internal sealed class ArrivalPhotoVisual : FrameworkElement
 {
     readonly BitmapSource bitmap;
     readonly int variant;
-    DrawingGroup? drawing;
+    readonly VisualCollection layers;
+    readonly DrawingVisual shadow = new(), mat = new(), panel = new(), controls = new(), photo = new(), edge = new();
+    readonly MatrixTransform shadowMap = new(), matMap = new(), panelMap = new();
+    readonly RectangleGeometry photoClip = new(), matClip = new();
     ThemeProfile? profile;
     Size imageSize;
     bool highContrast;
     FrameMorph? morph;
-    double physicalScaleX=1,physicalScaleY=1;
+    protected override int VisualChildrenCount => layers?.Count ?? 0;
+    protected override Visual GetVisualChild(int index) => layers[index];
     internal Rect ImageBounds { get; private set; }
     internal Rect CurrentFrameBounds { get; private set; }
     internal FrameAppearanceState? Appearance { get; private set; }
     internal int DrawingBuildCount { get; private set; }
     internal ArrivalPhotoVisual(BitmapSource bitmap, int variant)
     {
-        this.bitmap=bitmap;this.variant=variant;IsHitTestVisible=false;
-        RenderOptions.SetBitmapScalingMode(this,BitmapScalingMode.HighQuality);
+        this.bitmap=bitmap;this.variant=variant;
+        layers = new VisualCollection(this) { shadow, mat, panel, controls, photo, edge };
+        IsHitTestVisible = false;
+        shadow.Transform = shadowMap;
+        mat.Transform = matMap;
+        panel.Transform = controls.Transform = panelMap;
+        photo.Clip = photoClip;
+        RenderOptions.SetBitmapScalingMode(photo, BitmapScalingMode.HighQuality);
     }
+
     internal void Configure(ThemeProfile theme, Size size)
     {
-        if(profile==theme&&imageSize==size&&highContrast==SystemParameters.HighContrast&&drawing!=null)return;
-        profile=theme;imageSize=size;highContrast=SystemParameters.HighContrast;
-        var mat=theme.PhotoMat;ImageBounds=new Rect(mat.Left,mat.Top,size.Width,size.Height);
-        Width=size.Width+mat.Left+mat.Right;Height=size.Height+mat.Top+mat.Bottom;
-        CurrentFrameBounds=new Rect(0,0,Width,Height);
-        var group=new DrawingGroup();
-        using(var dc=group.Open()) {
-            GlassBorder.DrawFrame(dc,theme,new Rect(0,0,Width,Height),Math.Min(theme.FrameRadius,Math.Min(Width,Height)/2),variant);
-            dc.PushClip(new RectangleGeometry(ImageBounds,theme.PhotoImageRadius,theme.PhotoImageRadius));
-            dc.DrawImage(bitmap,ImageBounds);dc.Pop();
-            var edge=ImageBounds;edge.Inflate(-.25,-.25);
-            dc.DrawRoundedRectangle(null,new Pen(Theme.Token("FrameEdge"),.5),edge,Math.Max(0,theme.PhotoImageRadius-.25),Math.Max(0,theme.PhotoImageRadius-.25));
+        if (profile == theme && imageSize == size && highContrast == SystemParameters.HighContrast) return;
+        profile = theme;
+        imageSize = size;
+        highContrast = SystemParameters.HighContrast;
+        var inset = theme.PhotoMat;
+        ImageBounds = new Rect(inset.Left, inset.Top, size.Width, size.Height);
+        Width = size.Width + inset.Left + inset.Right;
+        Height = size.Height + inset.Top + inset.Bottom;
+        CurrentFrameBounds = new Rect(0,0,Width,Height);
+        var radius = Math.Min(theme.FrameRadius, Math.Min(Width,Height)/2);
+        using (var dc = shadow.RenderOpen())
+            dc.DrawRoundedRectangle(Brushes.Black, null, CurrentFrameBounds, radius, radius);
+        using (var dc = mat.RenderOpen()) {
+            // The linen sprite's feathered edge grows with a retained transform.
+            // Keep paper under the grain so it cannot expose the desktop.
+            if (theme.Id == "linen" && !highContrast)
+                dc.DrawRoundedRectangle(ThemeArtwork.Color(theme,"FrameFill"),null,CurrentFrameBounds,radius,radius);
+            GlassBorder.DrawFrame(dc, theme, CurrentFrameBounds, radius, variant);
         }
-        drawing=group.CloneCurrentValue();if(drawing.CanFreeze)drawing.Freeze();DrawingBuildCount++;
-        Effect=new DropShadowEffect { BlurRadius=8,ShadowDepth=3,Opacity=theme.ShadowOpacity,Direction=270 };
-        InvalidateVisual();
+        using (var dc = photo.RenderOpen()) dc.DrawImage(bitmap, ImageBounds);
+        photoClip.Rect = ImageBounds;
+        photoClip.RadiusX = photoClip.RadiusY = theme.PhotoImageRadius;
+        var outline = ImageBounds;
+        outline.Inflate(-.25,-.25);
+        var corner = Math.Max(0,theme.PhotoImageRadius-.25);
+        using (var dc = edge.RenderOpen())
+            dc.DrawRoundedRectangle(null, new Pen(Theme.Token("FrameEdge"),.5), outline, corner, corner);
+        UpdateShadow(theme.ShadowOpacity, 2, 2, 3);
+        DrawingBuildCount++;
     }
-    internal void SetMorph(FrameMorph transition) => morph=transition;
-    internal void UpdatePin(PinAppearance pin)=>morph?.UpdatePin(pin);
+
+    internal void SetMorph(FrameMorph transition)
+    {
+        morph = transition;
+        UpdatePin(transition.Pin);
+    }
+    internal void UpdatePin(PinAppearance pin)
+    {
+        morph?.UpdatePin(pin);
+        using (var dc = panel.RenderOpen()) dc.DrawDrawing(pin.Body);
+        using (var dc = controls.RenderOpen()) dc.DrawDrawing(pin.Controls);
+    }
+    static Matrix Fit(Rect target, double width, double height) =>
+        new(target.Width / width, 0, 0, target.Height / height, target.X, target.Y);
+
+    void UpdateShadow(double opacity, double dx, double dy, double depth)
+    {
+        shadow.Opacity = highContrast ? 0 : opacity * .65;
+        var bounds = CurrentFrameBounds;
+        bounds.Inflate(dx,dy);
+        bounds.Offset(0,depth);
+        shadowMap.Matrix = Fit(bounds, Width, Height);
+    }
+
+    internal Rect FrameAt(ArrivalPose pose, double progress)
+    {
+        if (morph == null) return new Rect(0,0,Width,Height);
+        var inset = morph.At(profile!,progress).Insets;
+        return FrameRect(pose,inset);
+    }
+    Rect FrameRect(ArrivalPose pose, Thickness inset)
+    {
+        var sx = Math.Max(.001,pose.XAxis.Length/imageSize.Width);
+        var sy = Math.Max(.001,pose.YAxis.Length/imageSize.Height);
+        return new Rect(ImageBounds.Left-inset.Left/sx, ImageBounds.Top-inset.Top/sy,
+            ImageBounds.Width+(inset.Left+inset.Right)/sx, ImageBounds.Height+(inset.Top+inset.Bottom)/sy);
+    }
     internal void SetPose(ArrivalPose pose,double progress)
     {
-        if(morph==null)return;
-        physicalScaleX=Math.Max(.001,pose.XAxis.Length/imageSize.Width);physicalScaleY=Math.Max(.001,pose.YAxis.Length/imageSize.Height);
-        var state=morph.At(profile!,progress);Appearance=state;
-        CurrentFrameBounds=new Rect(ImageBounds.Left-state.Insets.Left/physicalScaleX,ImageBounds.Top-state.Insets.Top/physicalScaleY,
-            ImageBounds.Width+(state.Insets.Left+state.Insets.Right)/physicalScaleX,ImageBounds.Height+(state.Insets.Top+state.Insets.Bottom)/physicalScaleY);
-        if(Effect is DropShadowEffect shadow) { shadow.Opacity=state.ShadowOpacity;shadow.BlurRadius=state.ShadowBlur/physicalScaleX;shadow.ShadowDepth=state.ShadowDepth/physicalScaleY; }
-        InvalidateVisual();
-    }
-    protected override void OnRender(DrawingContext dc)
-    {
-        if(morph==null||Appearance is not FrameAppearanceState state) { if(drawing!=null)dc.DrawDrawing(drawing);return; }
-        var rect=CurrentFrameBounds;
-        var clipping=state.PinWeight>0&&state.PinWeight<1;
-        if(clipping) { var outer=rect;var inset=(1-state.PinWeight)*morph.LineScaleX/physicalScaleX;outer.Inflate(inset,inset);dc.PushClip(new RectangleGeometry(outer,state.Radius/physicalScaleX+inset,state.Radius/physicalScaleY+inset)); }
-        if(state.PinWeight<1) {
-            // Draw the material in its original screen density. Scaling the
-            // photograph must not turn a 7 DIP mat into a 70 DIP mat.
-            var x=morph.LineScaleX/physicalScaleX;var y=morph.LineScaleY/physicalScaleY;
-            // Keep the old material as the base and composite the new material
-            // over it. Fading both layers would punch an alpha hole mid-flight.
-            dc.PushTransform(new ScaleTransform(x,y));
-            GlassBorder.DrawFrame(dc,profile!,new Rect(rect.X/x,rect.Y/y,rect.Width/x,rect.Height/y),state.Radius/morph.LineScaleX,variant);
-            dc.Pop();
-        }
-        var pin=morph.Pin;var map=new Matrix(rect.Width/pin.Size.Width,0,0,rect.Height/pin.Size.Height,rect.X,rect.Y);
-        if(state.PinWeight>0) { dc.PushOpacity(state.PinWeight);dc.PushTransform(new MatrixTransform(map));dc.DrawDrawing(pin.Body);dc.Pop();dc.Pop(); }
-        if(state.Controls>0) { dc.PushOpacity(state.Controls);dc.PushTransform(new MatrixTransform(map));dc.DrawDrawing(pin.Controls);dc.Pop();dc.Pop(); }
-        if(clipping)dc.Pop();
-        // The only photograph draw in this path. Chrome crossfades cannot
-        // produce a second, differently sized copy of the user's image.
-        var rx=state.ImageRadius/physicalScaleX;var ry=state.ImageRadius/physicalScaleY;
-        dc.PushClip(new RectangleGeometry(ImageBounds,rx,ry));dc.DrawImage(bitmap,ImageBounds);dc.Pop();
-        if(state.PinWeight<1) {
-            var edge=ImageBounds;edge.Inflate(-.25*morph.LineScaleX/physicalScaleX,-.25*morph.LineScaleY/physicalScaleY);
-            dc.PushOpacity(1-state.PinWeight);dc.DrawRoundedRectangle(null,new Pen(Theme.Token("FrameEdge"),.5*morph.LineScaleX/physicalScaleX),edge,Math.Max(0,rx-.25),Math.Max(0,ry-.25));dc.Pop();
-        }
+        if (morph == null) return;
+        var mode = progress is > 0 and < 1 ? BitmapScalingMode.Linear : BitmapScalingMode.HighQuality;
+        if (RenderOptions.GetBitmapScalingMode(photo) != mode) RenderOptions.SetBitmapScalingMode(photo, mode);
+        var sx = Math.Max(.001,pose.XAxis.Length/imageSize.Width);
+        var sy = Math.Max(.001,pose.YAxis.Length/imageSize.Height);
+        var state = morph.At(profile!,progress);
+        Appearance = state;
+        var rect = FrameRect(pose,state.Insets);
+        CurrentFrameBounds = rect;
+        UpdateShadow(state.ShadowOpacity, state.ShadowBlur/(4*sx), state.ShadowBlur/(4*sy), state.ShadowDepth/sy);
+
+        // Retain the material behind the incoming panel until it covers the
+        // entire mat. The separate, fully opaque photo never participates in the blend.
+        matMap.Matrix = Fit(rect, Width, Height);
+        mat.Opacity = state.PinWeight == 1 ? 0 : 1;
+        if (state.PinWeight is > 0 and < 1) {
+            matClip.Rect = new Rect(0,0,Width,Height);
+            matClip.RadiusX = state.Radius / (sx * matMap.Matrix.M11);
+            matClip.RadiusY = state.Radius / (sy * matMap.Matrix.M22);
+            mat.Clip = matClip;
+        } else mat.Clip = null;
+        panelMap.Matrix = Fit(rect, morph.Pin.Size.Width, morph.Pin.Size.Height);
+        panel.Opacity = state.PinWeight;
+        controls.Opacity = state.Controls;
+        photoClip.RadiusX = state.ImageRadius / sx;
+        photoClip.RadiusY = state.ImageRadius / sy;
+        edge.Opacity = (1 - state.PinWeight) * Math.Min(1, morph.LineScaleX / sx);
     }
 }
 

@@ -16,8 +16,23 @@ public sealed class PinnedImageWindow : Window
     readonly DockPanel tools = new() { LastChildFill=false };
     readonly MaterialPanel surface;
     BitmapSource thumbnail;
+    BitmapSource? pendingPicture;
     int loadGeneration;
-    bool closed;
+    bool closed, standby;
+    internal bool IsStandby => standby && !closed;
+    internal bool Matches(Photo candidate) => IsStandby && ReferenceEquals(thumbnail, candidate.Image);
+    internal void PrepareForHold(System.Windows.Forms.Screen screen)
+    {
+        standby = true;
+        ReturnOnClose = false;
+        ShowOn(screen, deferPresentation: true);
+        UpdateLayout();
+    }
+    internal void AcceptHold()
+    {
+        standby = false;
+        ReturnOnClose = true;
+    }
     internal bool ReturnOnClose { get; private set; } = true;
     internal Rect? LastPictureBounds { get; private set; }
     double aspect;
@@ -33,7 +48,7 @@ public sealed class PinnedImageWindow : Window
         AllowsTransparency = true; Background = Brushes.Transparent; Topmost = true; ShowInTaskbar = false; ShowActivated = false;
         Theme.WindowStyle(this); Background = Brushes.Transparent;
         aspect = (double)photo.ThumbnailWidth / photo.ThumbnailHeight;
-        var layout = new DockPanel(); surface = (MaterialPanel)Theme.Panel(layout); surface.SetResourceReference(Border.PaddingProperty, "PanelInset"); Content = surface;
+        var layout = new DockPanel(); surface = (MaterialPanel)Theme.Panel(layout); surface.SetResourceReference(Border.PaddingProperty, "PinInset"); surface.SetResourceReference(Border.CornerRadiusProperty, "PinRadius"); Content = surface;
         var returnButton = Theme.Button("挂回绳子", () => app.ReturnToLine(photo)); returnButton.Padding = new Thickness(8, 3, 8, 3); returnButton.MinHeight = 30; returnButton.FontSize = 12; returnButton.ToolTip = "挂回晾衣绳 · Esc"; tools.Children.Add(returnButton);
         var basketButton = ToolbarVisual.Button("放入篮子（不挂回）", "@basket", () => app.PutPinInBasket(photo));
         basketButton.Content = new BasketVisual { Width = 20, Height = 20, Compact = true }; tools.Children.Add(basketButton);
@@ -41,7 +56,7 @@ public sealed class PinnedImageWindow : Window
         tools.Children.Add(ToolbarVisual.Button("编辑图片", "@annotate", () => app.Edit(photo)));
         var close = ToolbarVisual.Button("关闭并挂回绳子 · Esc", "M6,6 L18,18 M18,6 L6,18", Close); DockPanel.SetDock(close, Dock.Right); tools.Children.Add(close);
         DockPanel.SetDock(tools, Dock.Top); layout.Children.Add(tools);
-        feedback.Margin = new Thickness(6, 5, 6, 3); feedback.TextTrimming = TextTrimming.CharacterEllipsis; DockPanel.SetDock(feedback, Dock.Bottom); layout.Children.Add(feedback);
+        feedback.Margin = new Thickness(5, 4, 5, 2); feedback.TextTrimming = TextTrimming.CharacterEllipsis; DockPanel.SetDock(feedback, Dock.Bottom); layout.Children.Add(feedback);
         picture.Source = thumbnail; RenderOptions.SetBitmapScalingMode(picture, BitmapScalingMode.HighQuality); layout.Children.Add(picture);
         picture.Cursor = Cursors.SizeAll;
         picture.MouseLeftButtonDown += (_, e) => { if (e.ClickCount == 2) { app.Edit(photo); e.Handled = true; return; } try { DragMove(); } catch (InvalidOperationException) { } e.Handled = true; };
@@ -119,7 +134,17 @@ public sealed class PinnedImageWindow : Window
     }
     internal void CloseWithoutReturn() { if(closed)return;ReturnOnClose = false; Close(); }
     internal void BeginReturn() { Returning=true;IsHitTestVisible=false;foreach(var element in new UIElement[]{tools,feedback}) {var opacity=element.Opacity;element.BeginAnimation(OpacityProperty,null);element.Opacity=opacity;} }
-    internal void PresentTransferDestination() { if(!closed){BeginAnimation(OpacityProperty,null);Opacity=1;} }
+    internal void PresentTransferDestination()
+    {
+        if (closed) return;
+        if (pendingPicture is { } bitmap) {
+            picture.Source = bitmap;
+            aspect = (double)bitmap.PixelWidth / bitmap.PixelHeight;
+            pendingPicture = null;
+        }
+        BeginAnimation(OpacityProperty,null);
+        Opacity=1;
+    }
     internal void FinishTransfer()
     {
         if(closed)return;PresentTransferDestination();IsHitTestVisible=true;
@@ -134,17 +159,10 @@ public sealed class PinnedImageWindow : Window
     public void ShowOn(System.Windows.Forms.Screen screen,bool deferPresentation=false)
     {
         var scale = Native.Dpi(screen); var area = screen.WorkingArea;
-        // Read only the header here so the transfer endpoint uses the final
-        // original-pixel size before Show; full decoding remains asynchronous.
-        try {
-            using var stream = File.OpenRead(photo.Path);
-            var source = BitmapDecoder.Create(stream, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None).Frames[0];
-            ApplyInitialSize(source.PixelWidth, source.PixelHeight, area.Width / scale, area.Height / scale, scale);
-        } catch (Exception e) when (e is IOException or NotSupportedException or FileFormatException) {
-            Settings.Log("Pin dimensions " + e.Message);
-            ApplyInitialSize(photo.ThumbnailWidth, photo.ThumbnailHeight, area.Width / scale, area.Height / scale, scale);
-            initialSizeApplied = false; // Retry with the decoded original.
-        }
+        // A slow disk must never stall the dispatcher or move a flight endpoint.
+        var (width, height) = photo.CachedPixelSize ?? (photo.ThumbnailWidth, photo.ThumbnailHeight);
+        ApplyInitialSize(width, height, area.Width / scale, area.Height / scale, scale);
+        if (!deferPresentation && photo.CachedPixelSize == null) initialSizeApplied = false;
         WindowStartupLocation = WindowStartupLocation.Manual;
         SourceInitialized += (_, _) => {
             var hwnd = new WindowInteropHelper(this).Handle;
@@ -236,17 +254,24 @@ public sealed class PinnedImageWindow : Window
     }
     void StoreChanged(Photo? changed)
     {
+        if (standby) return;
         if (!app.Store.Collection.Contains(photo) || app.Store.Items.Contains(photo)&&!Returning) { CloseWithoutReturn(); return; }
         if (!ReferenceEquals(thumbnail, photo.Image)) { thumbnail = photo.Image; _ = LoadPicture(); }
     }
     async Task LoadPicture()
     {
         var generation = ++loadGeneration;
+        pendingPicture = null;
         try {
             var bitmap = await Task.Run(() => MediaTools.LoadImage(photo.Path));
             if (closed || generation != loadGeneration) return;
-            picture.Source = bitmap; aspect = (double)bitmap.PixelWidth / bitmap.PixelHeight;
-            if (IsVisible) {
+            photo.CachedPixelSize = (bitmap.PixelWidth, bitmap.PixelHeight);
+            // Uniform stretch can remeasure the image even when the HWND size
+            // is fixed. Publish the full resolution only at the handoff.
+            if (transferControls && !standby) { pendingPicture = bitmap; return; }
+            picture.Source = bitmap;
+            aspect = (double)bitmap.PixelWidth / bitmap.PixelHeight;
+            if (IsVisible && !initialSizeApplied) {
                 var screen = System.Windows.Forms.Screen.FromHandle(new WindowInteropHelper(this).Handle);
                 var dpi = VisualTreeHelper.GetDpi(this).DpiScaleX;
                 ApplyInitialSize(bitmap.PixelWidth,bitmap.PixelHeight,screen.WorkingArea.Width/dpi,screen.WorkingArea.Height/dpi,dpi);

@@ -106,18 +106,21 @@ internal static class ThemeArtwork
             dc.Pop();
         }
     }
-    public static void Peg(DrawingContext dc, ThemeProfile p, double opening, int variant = 0)
+    public static void Peg(DrawingContext dc, ThemeProfile p, double opening, int variant = 0, PegLayer layer = PegLayer.Full)
     {
-        if(RasterThemeArt.Has(p)) { RasterThemeArt.Peg(dc,p,opening,variant); return; }
+        if(RasterThemeArt.Has(p)) { RasterThemeArt.Peg(dc,p,opening,variant,layer); return; }
         Brush B(string k)=>Color(p,k);
         var round=p.Id=="color-play"?4:p.Id=="porcelain"?1.3:.65;
         // Rear jaw sits to the right and behind the front; both pivot around the
         // same spring. The jaw gap opens below the coil, never sideways pincers.
         dc.PushTransform(new RotateTransform(p.Id=="linen"?7:3,13,18));
-        dc.PushTransform(new RotateTransform(-8*opening,16,20));
-        Path(dc,B("PegSide"),null,"M13,3 L20,5 L20,36 L14,38 L12,33 Z");
-        dc.DrawRoundedRectangle(Glaze(p,"PegHighlight","PegBack",0),P(B("PegEdge"),.6),new Rect(10,2,9,34),round,round);
-        dc.Pop();
+        if (layer != PegLayer.Front) {
+            dc.PushTransform(new RotateTransform(-8*opening,16,20));
+            Path(dc,B("PegSide"),null,"M13,3 L20,5 L20,36 L14,38 L12,33 Z");
+            dc.DrawRoundedRectangle(Glaze(p,"PegHighlight","PegBack",0),P(B("PegEdge"),.6),new Rect(10,2,9,34),round,round);
+            dc.Pop();
+        }
+        if (layer == PegLayer.Back) { dc.Pop(); return; }
         dc.PushTransform(new RotateTransform(10*opening,16,20));
         Path(dc,B("PegSide"),null,"M14,4 L18,6 L18,35 L14,38 L12,33 Z");
         dc.DrawRoundedRectangle(p.Id=="color-play"?B("PegFace"):Glaze(p,"PegHighlight","PegFace",0),P(B("PegEdge"),.65),new Rect(5,3,10,35),round,round);

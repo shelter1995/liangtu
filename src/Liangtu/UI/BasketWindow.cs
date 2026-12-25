@@ -11,7 +11,7 @@ public sealed class BasketWindow : Window
     readonly Image preview = new() { Stretch = Stretch.Uniform, Margin = new Thickness(20) };
     readonly TextBox search = new() { MinWidth = 160, Height = 32, VerticalContentAlignment = VerticalAlignment.Center, Padding = new Thickness(8, 0, 8, 0) };
     readonly TextBlock status = Theme.Text("", 12, Theme.Muted), details = Theme.Text("", 12, Theme.Muted), empty = Theme.Text("", 14, Theme.Muted);
-    readonly TextBlock headingTitle = Theme.Text("图片篮子", 24);
+    readonly TextBlock headingTitle = Theme.Heading("图片篮子");
     readonly Button mount, takeDown, delete, pin, copy, save, open;
     readonly CheckBox auto = new() { Content = "自动挂上新截图", VerticalAlignment = VerticalAlignment.Center };
     readonly RadioButton all = new() { Content = "全部", GroupName = "BasketFilter", IsChecked = true }, pending = new() { Content = "待挂", GroupName = "BasketFilter" };
@@ -34,7 +34,7 @@ public sealed class BasketWindow : Window
         this.app = app; Title = "图片篮子 · 晾图"; Width = 1000; Height = 670; MinWidth = 640; MinHeight = 440;
         Theme.WindowStyle(this);
         var root = new DockPanel { Background = Theme.WindowSurface }; Content = root;
-        var top = new DockPanel { Margin = new Thickness(24, 18, 24, 12) };
+        var top = new DockPanel { Margin = new Thickness(20, 20, 20, 12) };
         auto.IsChecked = app.Settings.AutoHang;
         auto.Click += (_, _) => { app.Settings.AutoHang = auto.IsChecked == true; app.SaveSettings(); };
         DockPanel.SetDock(auto, Dock.Right); top.Children.Add(auto);
@@ -42,7 +42,7 @@ public sealed class BasketWindow : Window
         var identity = new StackPanel { Orientation = Orientation.Horizontal };
         var headingArt=new BasketVisual { Width = 44, Height = 53, Margin = new Thickness(0, -3, 13, 0) }; identity.Children.Add(headingArt); identity.Children.Add(heading); top.Children.Add(identity);
         DockPanel.SetDock(top, Dock.Top); root.Children.Add(top);
-        var filters = new DockPanel { Margin = new Thickness(24, 0, 24, 14) };
+        var filters = new DockPanel { Margin = new Thickness(20, 0, 20, 14) };
         search.ToolTip = "按文件名搜索"; System.Windows.Automation.AutomationProperties.SetName(search, "搜索篮子文件名");
         var searchField = new StackPanel { Orientation = Orientation.Horizontal };
         var searchLabel = Theme.Text("搜索文件名", 12, Theme.Muted); searchLabel.VerticalAlignment = VerticalAlignment.Center; searchLabel.Margin = new Thickness(0, 0, 8, 0); searchField.Children.Add(searchLabel); searchField.Children.Add(search);
@@ -135,10 +135,9 @@ public sealed class BasketWindow : Window
             list.Background=gallery?Brushes.Transparent:Theme.ControlSurface;
             subtitle.Visibility=gallery?Visibility.Collapsed:Visibility.Visible;
             var compact = colorPlay && (root.ActualHeight > 0 ? root.ActualHeight : Height) < 530;
-            top.Margin=compact?new Thickness(20,6,20,4):gallery?new Thickness(20,14,20,8):new Thickness(24,18,24,12);
-            filters.Margin = new Thickness(24, 0, 24, compact ? 6 : 14);
+            top.Margin=compact?new Thickness(20,6,20,4):gallery?new Thickness(20,14,20,8):new Thickness(20,20,20,12);
+            filters.Margin = new Thickness(20, 0, 20, compact ? 6 : 14);
             footer.Margin = compact ? new Thickness(20, 4, 20, 6) : new Thickness(20, 10, 20, 14);
-            headingTitle.FontSize=gallery?22:24;
             headingArt.Width=compact?36:gallery?58:44; headingArt.Height=compact?43:gallery?69:53;
             var layoutWidth=root.ActualWidth>0?root.ActualWidth:Width;
             search.Width=gallery?Math.Max(180,Math.Min(360,layoutWidth*.4)):160;

@@ -3,8 +3,10 @@ namespace Liangtu;
 public sealed record ThemeProfile(string Id, string Name, string Description, bool Dark, string Material, double FrameRadius, double ShadowOpacity, IReadOnlyDictionary<string, string> Colors)
 {
     public Color Color(string name) => (Color)ColorConverter.ConvertFromString(Colors[name]);
-    public double ControlRadius => Id switch { "porcelain" => 6, "darkroom" => 1, "linen" => 8, "color-play" => 12,
-        "walnut-study" => 5, "celadon-tea" => 7, "cyanotype" => 3, "retro-post" => 6, _ => Material == "woven" ? 4 : Material == "metal" ? 5 : 7 };
+    public double ControlRadius => Id switch {
+        "porcelain" or "walnut-study" or "retro-post" => 5,
+        "linen" or "celadon-tea" => 5.5, "color-play" => 6, _ => 4
+    };
     public double ToolRadius => Id switch { "porcelain" => 4, "darkroom" => 0, "linen" => 7, "color-play" => 9,
         "walnut-study" or "retro-post" => 4, "celadon-tea" => 5, "cyanotype" => 2, _ => Material == "woven" ? 3 : 5 };
     public Thickness PhotoMat => Id switch { "porcelain" => new(6, 6, 6, 12), "darkroom" => new(10, 7, 10, 15), "linen" => new(7, 7, 7, 21), "color-play" => new(8, 8, 12, 14),
@@ -19,16 +21,16 @@ public sealed record ThemeProfile(string Id, string Name, string Description, bo
 public static class ThemeProfiles
 {
     public static readonly ThemeProfile Sky = new("sky", "晴空", "冷白帆布 · 珊瑚夹子 · 清透蓝灰", false, "canvas", 13, .12, Palette(
-        "#F2F6FA", "#FFFFFF", "#203344", "#596F82", "#28699A", "#D5E0E9", "#E3EFF8", "#DDE8F0",
-        "#205980", "#486378", "#AC342C",
+        "#F3F3F3", "#FFFFFF", "#1A1A1A", "#5C5C5C", "#0067C0", "#DFDFDF", "#E5F1FB", "#EBEBEB",
+        "#004E8C", "#3B5B78", "#C42B1C",
         "#6A8295", "#F28D70", "#C3654C", "#E27858", "#FFE2C9", "#EAF3F7", "#779AAC", "#B8D2E1", "#435F72", "#93ADBE", "#CADCE7", "#FFFFFF", "#EAF7FBFE", "#9CB6C8", "#F7FAFC"));
     public static readonly ThemeProfile Paper = new("paper", "纸与木", "暖纸肌理 · 橡木夹子 · 编织收纳", false, "woven", 7, .09, Palette(
         "#F3EEE5", "#FFFCF6", "#42392F", "#746858", "#996342", "#DCD1BF", "#EADAC5", "#E5DDCF",
         "#704126", "#665441", "#A33225",
         "#A18C70", "#D9AA70", "#946A3E", "#BD8B53", "#F1D7B4", "#E9DBC2", "#9B8365", "#B99870", "#6F5841", "#B89B78", "#CCB593", "#FAF0DB", "#FFFFFAF1", "#C6B49A", "#FFF9EE"));
     public static readonly ThemeProfile Night = new("night", "夜航", "石墨金属 · 冷青细节 · 安静工作台", true, "metal", 9, .2, Palette(
-        "#151E29", "#202D3B", "#E6EFF6", "#9BAFBE", "#9CCAD7", "#3B4D5E", "#304B5F", "#101923",
-        "#C3EFF7", "#B6CDDB", "#FF998F",
+        "#202020", "#2B2B2B", "#F5F5F5", "#B5B5B5", "#60CDFF", "#3A3A3A", "#263D4E", "#191919",
+        "#C7ECFF", "#B3D0E2", "#FF99A4",
         "#879BAA", "#ABBCC8", "#46596B", "#758C9F", "#E8F2F8", "#26394A", "#6C8598", "#547286", "#101E2B", "#91A9B9", "#425C70", "#92AABD", "#FF273A4B", "#6E8DA4", "#273A4B"));
     public static readonly ThemeProfile Porcelain = new("porcelain", "白瓷工作室", "白釉收纳 · 银夹 · 精细描边", false, "porcelain", 6, .08, Palette(
         "#EEF3F7", "#FFFFFF", "#243747", "#526679", "#2C6586", "#C5D5DF", "#DCEBF3", "#E4EDF2",
@@ -67,6 +69,20 @@ public static class ThemeProfiles
     };
     public static ThemeProfile Resolve(string? id, bool systemDark) => All.FirstOrDefault(p => p.Id == id) ?? (systemDark ? Night : Sky);
     public static bool Valid(string? id) => id == "system" || All.Any(p => p.Id == id);
+    static string OnAccent(string accent, string window)
+    {
+        static double Linear(byte channel) {
+            var v = channel / 255d;
+            return v <= .04045 ? v / 12.92 : Math.Pow((v + .055) / 1.055, 2.4);
+        }
+        static double Luminance(string hex) {
+            var c = (Color)ColorConverter.ConvertFromString(hex);
+            return .2126 * Linear(c.R) + .7152 * Linear(c.G) + .0722 * Linear(c.B);
+        }
+        var light = Luminance(accent) + .05;
+        if (1.05 / light >= 4.5) return "#FFFFFF";
+        return light / (Luminance(window) + .05) >= 4.5 ? window : "#000000";
+    }
     static IReadOnlyDictionary<string, string> Palette(string window, string control, string ink, string muted, string accent, string outline, string selection, string canvas,
         string selectionInk, string selectionMuted, string dangerInk,
         string rope, string pegFace, string pegEdge, string pegBack, string pegHighlight, string basketFill, string basketEdge, string basketTrim, string basketInside, string strap, string weave, string basketHighlight, string frameFill, string frameEdge, string actionFill)
@@ -76,6 +92,6 @@ public static class ThemeProfiles
             ["BasketFill"]=basketFill,["BasketEdge"]=basketEdge,["BasketTrim"]=basketTrim,["BasketInside"]=basketInside,["BasketStrap"]=strap,["BasketWeave"]=weave,["BasketHighlight"]=basketHighlight,
             ["FrameFill"]=frameFill,["FrameEdge"]=frameEdge,["ActionFill"]=actionFill,["ActionInk"]=ink,["Surface"]=control,
             ["SelectionInk"]=selectionInk,["SelectionMuted"]=selectionMuted,["DangerInk"]=dangerInk,
-            ["OnAccent"]=((Color)ColorConverter.ConvertFromString(window)).R < 128 ? window : "#FFFFFF"
+            ["OnAccent"]=OnAccent(accent, window)
         };
 }

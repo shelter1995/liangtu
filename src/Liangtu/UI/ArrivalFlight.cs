@@ -49,10 +49,16 @@ internal sealed class ArrivalFlight : Window
     {
         picture=new ArrivalPhotoVisual(bitmap,variant) { RenderTransform=placement };picture.Configure(Theme.Current,imageSize);
         if(pin!=null) { var line=fromPin?to:from;picture.SetMorph(new FrameMorph(pin,fromPin,line.XAxis.Length/imageSize.Width,line.YAxis.Length/imageSize.Height)); }
-        picture.SetPose(from,0);var firstFrame=picture.CurrentFrameBounds;
-        picture.SetPose(to,1);var lastFrame=picture.CurrentFrameBounds;picture.SetPose(from,0);
-        var envelope = Rect.Union(new MatrixTransform(from.Map(picture.ImageBounds)).TransformBounds(firstFrame), new MatrixTransform(to.Map(picture.ImageBounds)).TransformBounds(lastFrame));
-        var margin=128+12*Math.Max(from.XAxis.Length/imageSize.Width,from.YAxis.Length/imageSize.Height);envelope.Inflate(margin,margin);
+        picture.SetPose(from,0);
+        // Expansion and Bezier lift can put the upper edge above both endpoints.
+        // Bound the swept frame once, avoiding a costly layered HWND resize.
+        var envelope = Rect.Empty;
+        for (int step = 0; step <= 16; step++) {
+            double progress = step / 16d;
+            var pose = ArrivalPose.Travel(from,to,progress);
+            envelope.Union(Rect.Transform(picture.FrameAt(pose,progress),pose.Map(picture.ImageBounds)));
+        }
+        var margin=24+8*Math.Max(from.XAxis.Length/imageSize.Width,from.YAxis.Length/imageSize.Height);envelope.Inflate(margin,margin);
         desktop = ClipSurface(envelope,virtualDesktop);
         var dpi = Native.Dpi(System.Windows.Forms.Screen.FromRectangle(desktop));
         Width = desktop.Width / dpi; Height = desktop.Height / dpi;
@@ -66,6 +72,13 @@ internal sealed class ArrivalFlight : Window
             Native.SetWindowLongPtr(handle, -20, new IntPtr(Native.GetWindowLongPtr(handle, -20).ToInt64() | 0x20));
             Native.SetWindowPos(handle, new IntPtr(-1), desktop.Left, desktop.Top, desktop.Width, desktop.Height, 0x10);
         };
+    }
+    internal void PrepareHidden()
+    {
+        Prepare();
+        picture.Opacity = 0;
+        Show();
+        Native.SetWindowPos(handle, new IntPtr(-1), desktop.Left, desktop.Top, desktop.Width, desktop.Height, 0x10);
     }
     internal void Prepare()
     {
@@ -85,8 +98,8 @@ internal sealed class ArrivalFlight : Window
             HasPresented=false;
             picture.Configure(Theme.Current,imageSize);
             picture.SetPose(physical,progress);
-            var frame=new MatrixTransform(physical.Map(picture.ImageBounds)).TransformBounds(picture.CurrentFrameBounds);
-            var shadow=12*Math.Max(physical.XAxis.Length/imageSize.Width,physical.YAxis.Length/imageSize.Height);frame.Inflate(shadow,shadow);
+            var frame=Rect.Transform(picture.CurrentFrameBounds, physical.Map(picture.ImageBounds));
+            var shadow=picture.Appearance is { } state ? state.ShadowBlur + state.ShadowDepth : 8*Math.Max(physical.XAxis.Length/imageSize.Width,physical.YAxis.Length/imageSize.Height);frame.Inflate(shadow,shadow);
             var surface=new Rect(desktop.Left,desktop.Top,desktop.Width,desktop.Height);
             var visibleFrame=Rect.Intersect(frame,new Rect(virtualDesktop.Left,virtualDesktop.Top,virtualDesktop.Width,virtualDesktop.Height));
             if(!visibleFrame.IsEmpty&&!surface.Contains(visibleFrame)) {
@@ -117,6 +130,7 @@ internal sealed class ArrivalFlight : Window
                 Native.SetWindowPos(handle, new IntPtr(-1), desktop.Left, desktop.Top, desktop.Width, desktop.Height, 0x10);
                 SetRectangle();
             }
+            if (picture.Opacity == 0) picture.Opacity = 1;
             PhysicalBounds = physical.Bounds; HasPresented = true;
         } finally { placing = false; }
     }

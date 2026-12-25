@@ -11,9 +11,9 @@ internal sealed class ThemeWindow : Window
     public ThemeWindow(App app)
     {
         Title = "外观主题 · 晾图"; Width = 980; Height = 740; MinWidth = 760; MinHeight = 470; Theme.WindowStyle(this);
-        var root = new DockPanel { Margin = new Thickness(26) }; Content = root;
-        var heading = new StackPanel { Margin = new Thickness(0, 0, 0, 22) }; heading.Children.Add(Theme.Text("选择一套完整的外观", 25));
-        heading.Children.Add(Theme.Text("绳子、夹子、篮子、窗口图标和托盘图标一起变化。", 13, Theme.Muted)); DockPanel.SetDock(heading, Dock.Top); root.Children.Add(heading);
+        var root = new DockPanel { Margin = new Thickness(20) }; Content = root;
+        var heading = new StackPanel { Margin = new Thickness(0, 0, 0, 16) }; heading.Children.Add(Theme.Heading("选择一套完整的外观"));
+        heading.Children.Add(Theme.Text("绳子、夹子、篮子、窗口图标和托盘图标一起变化。", 12, Theme.Muted)); DockPanel.SetDock(heading, Dock.Top); root.Children.Add(heading);
         var footer = new StackPanel { Margin = new Thickness(0, 20, 0, 0) };
         follow = new CheckBox { Content = "跟随 Windows 深浅色，自动使用晴空或夜航", Margin = new Thickness(0, 0, 0, 10), Foreground = Theme.Ink };
         follow.Click += (_, _) => app.SetTheme(follow.IsChecked == true ? "system" : Theme.Current.Id);
@@ -30,7 +30,7 @@ internal sealed class ThemeWindow : Window
             var stack = new StackPanel(); var preview = new Viewbox { Child = new ThemeScene(profile), Height = 150, Stretch = Stretch.Uniform }; stack.Children.Add(preview);
             var label = new StackPanel { Orientation=Orientation.Horizontal,Margin=new Thickness(0,10,0,5) };
             label.Children.Add(new Image { Source=ThemeIcons.AppImage(profile),Width=32,Height=32,Margin=new Thickness(0,0,10,0) });
-            var title=Theme.Text(profile.Name,18);title.VerticalAlignment=VerticalAlignment.Center;label.Children.Add(title);stack.Children.Add(label);
+            var title=Theme.Text(profile.Name,16);title.VerticalAlignment=VerticalAlignment.Center;label.Children.Add(title);stack.Children.Add(label);
             stack.Children.Add(Theme.Text(profile.Description, 12, Theme.Muted));
             var palette = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 12, 0, 0) };
             foreach (var key in new[] { "WindowSurface", "ControlSurface", "Accent", "PegFace", "BasketFill" }) palette.Children.Add(new Border { Width = 22, Height = 6, Background = new SolidColorBrush(profile.Color(key)), Margin = new Thickness(0, 0, 4, 0), CornerRadius = new CornerRadius(2) });
@@ -81,10 +81,15 @@ internal sealed class ThemeScene : Canvas
         this.profile = profile; Width = 310; Height = 224; ClipToBounds = true;
         Background = new SolidColorBrush(profile.Color("WindowSurface"));
         for(int i=0;i<2;i++) {
+            void AddPeg(PegLayer layer)
+            {
+                var peg = new ClothesPegVisual { Palette=profile, Variant=i, Width=19, Height=30, Layer=layer };
+                SetLeft(peg,48+i*95); SetTop(peg,12); Children.Add(peg);
+            }
+            AddPeg(PegLayer.Back);
             var photo = new ThemeFramePreview(profile) { Variant=i, Width=82, Height=66, RenderTransform=new RotateTransform(i==0?-3:3,41,0) };
             SetLeft(photo,15+i*95); SetTop(photo,32); Children.Add(photo);
-            var peg = new ClothesPegVisual { Palette=profile, Variant=i, Width=19, Height=30 };
-            SetLeft(peg,48+i*95); SetTop(peg,12); Children.Add(peg);
+            AddPeg(PegLayer.Front);
         }
         var basket=new BasketVisual { Palette=profile, Width=profile.BasketArtWidth, Height=profile.BasketArtHeight };
         SetLeft(basket,306-basket.Width); SetTop(basket,12); Children.Add(basket);
@@ -96,7 +101,7 @@ internal sealed class ThemeScene : Canvas
         dc.PushTransform(new TranslateTransform(0,26));
         var box=new Rect(12,114,286,77); var r=profile.ControlRadius;
         dc.DrawRoundedRectangle(B("ControlSurface"),new Pen(B("Outline"),1),box,r,r);
-        if (!SystemParameters.HighContrast && RasterThemeArt.Has(profile)) {
+        if (!SystemParameters.HighContrast && MaterialPanel.TextureOpacity(profile)>0 && RasterThemeArt.Has(profile)) {
             dc.PushOpacity(MaterialPanel.TextureOpacity(profile));
             dc.DrawRoundedRectangle(RasterThemeArt.Surface(profile.Id),null,box,r,r);
             dc.Pop();

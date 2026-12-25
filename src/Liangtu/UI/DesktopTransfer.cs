@@ -11,21 +11,29 @@ internal sealed class DesktopTransfer
     bool targetChanged;
     readonly Size imageSize;
     readonly Stopwatch clock=new();
-    Action? presented,landed,retired;
-    bool running,rendering,hasPresented,hasLanded,stopped;
+    Action? landed,retired;
+    bool running,rendering,hasLanded,stopped;
     int landingFrames;
     TimeSpan? lastFrame;
-    TimeSpan? sourceFrame;
-    double? motionStarted;
-    internal DesktopTransfer(BitmapSource image,LineWindow owner,ArrivalPose from,ArrivalPose to,Size imageSize,int variant,PinAppearance? appearance=null,Func<(PinAppearance? appearance,Rect? bounds)>? refreshTarget=null)
+    double elapsed;
+    internal DesktopTransfer(BitmapSource image,LineWindow owner,ArrivalPose from,ArrivalPose to,Size imageSize,int variant,PinAppearance? appearance=null,Func<(PinAppearance? appearance,Rect? bounds)>? refreshTarget=null,ArrivalFlight? prepared=null)
     {
         this.from=from;this.to=to;this.imageSize=imageSize;this.refreshTarget=refreshTarget;
-        surface=new ArrivalFlight(image,owner,from,to,imageSize,variant,appearance);
+        surface=prepared ?? new ArrivalFlight(image,owner,from,to,imageSize,variant,appearance);
     }
     internal void Play(Action presented,Action landed,Action retired)
     {
-        this.presented=presented;this.landed=landed;this.retired=retired;
-        surface.Prepare();if(stopped)return;clock.Start();running=true;CompositionTarget.Rendering+=Render;if(refreshTarget!=null)Theme.Changed+=TargetChanged;
+        this.landed=landed;
+        this.retired=retired;
+        // Seed the exact source before subscribing: showing the flight HWND
+        // can pump Rendering synchronously during the handoff.
+        surface.Present(from,imageSize);
+        if (stopped) return;
+        presented();
+        clock.Start();
+        running=true;
+        CompositionTarget.Rendering+=Render;
+        if(refreshTarget!=null)Theme.Changed+=TargetChanged;
     }
     void TargetChanged()=>targetChanged=true;
     void Render(object? sender,EventArgs args)
@@ -45,15 +53,11 @@ internal sealed class DesktopTransfer
                 if(++landingFrames>=2) retired?.Invoke();
                 return;
             }
-            if(!hasPresented) {
-                surface.Present(from,imageSize);
-                if(!surface.HasPresented)return;
-                if(sourceFrame==null) { sourceFrame=frame;return; }
-                if(frame==null||frame==sourceFrame)return;
-                hasPresented=true;motionStarted=clock.Elapsed.TotalSeconds;presented?.Invoke();
-            }
-            if(!running)return;
-            var progress=Math.Clamp((clock.Elapsed.TotalSeconds-motionStarted!.Value)/.65,0,1);
+            // Bound only the first delta, so a cold HWND cannot skip takeoff.
+            var dt=clock.Elapsed.TotalSeconds;
+            clock.Restart();
+            elapsed += elapsed == 0 ? Math.Clamp(dt, 1d/144, 1d/60) : dt;
+            var progress=Math.Clamp(elapsed/.42,0,1);
             surface.Present(ArrivalPose.Travel(from,to,progress),imageSize,progress);
             if(progress>=1&&surface.HasPresented) { hasLanded=true;landed?.Invoke(); }
         } finally { rendering=false; }
@@ -63,6 +67,6 @@ internal sealed class DesktopTransfer
         if(stopped)return;stopped=true;
         if(running) { running=false;CompositionTarget.Rendering-=Render; }
         if(refreshTarget!=null)Theme.Changed-=TargetChanged;
-        presented=landed=retired=null;surface.Close();
+        landed=retired=null;surface.Close();
     }
 }

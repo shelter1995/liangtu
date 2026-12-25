@@ -9,6 +9,21 @@ public static class Theme
         public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
         public void Notify() => PropertyChanged?.Invoke(this, new("Item[]"));
     }
+    static ResourceDictionary? controls;
+    static ResourceDictionary Controls => controls ??= new ResourceDictionary { Source = new Uri("/Liangtu;component/UI/Controls.xaml", UriKind.Relative) };
+    static bool warmingControls;
+    internal static void WarmPinControls()
+    {
+        // Resolve deferred BAML once, after the first populated shelf is drawn.
+        // Do not initialize any tool resources at hidden/empty startup.
+        if (controls != null || warmingControls) return;
+        warmingControls = true;
+        Application.Current.Dispatcher.BeginInvoke(() => {
+            _ = Controls[typeof(Button)];
+            _ = Controls["ToolbarButton"];
+            warmingControls = false;
+        }, DispatcherPriority.ContextIdle);
+    }
     static readonly PaletteValues values = new();
     static readonly Dictionary<string, SolidColorBrush> brushes = new();
     static string selected = "system", lastPalette = "";
@@ -60,11 +75,13 @@ public static class Theme
     public static Brush Accent => Token("Accent");
     public static Brush Outline => Token("Outline");
     public static Brush CanvasSurface => Token("CanvasSurface");
-    public static FontFamily Font => new("Microsoft YaHei UI, Segoe UI");
+    public static FontFamily Font { get; } = new("Segoe UI Variable Text, Segoe UI Variable, Microsoft YaHei UI, Segoe UI");
+    public static TextBlock Heading(string text) => new() { Text = text, FontSize = 20, FontWeight = FontWeights.SemiBold, Foreground = Ink };
     public static TextBlock Text(string text, double size = 13, Brush? brush = null) => new() { Text = text, FontSize = size, Foreground = brush ?? Ink, TextWrapping = TextWrapping.Wrap };
     public static Button Primary(string label, Action action)
     {
         var button = Button(label, action);
+        button.SetResourceReference(FrameworkElement.StyleProperty, "PrimaryButton");
         button.Background = Accent;
         button.Foreground = Token("OnAccent");
         button.BorderBrush = button.Background;
@@ -116,13 +133,10 @@ public static class Theme
         w.SnapsToDevicePixels = true;
         TextOptions.SetTextFormattingMode(w, TextFormattingMode.Display);
         TextOptions.SetTextRenderingMode(w, TextRenderingMode.ClearType);
-        w.Icon = AppImage;
         RefreshResources(w);
-        w.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("/Liangtu;component/UI/Controls.xaml", UriKind.Relative) });
+        w.Resources.MergedDictionaries.Add(Controls);
         w.WindowStartupLocation = w.Owner == null ? WindowStartupLocation.CenterScreen : WindowStartupLocation.CenterOwner;
-        w.SourceInitialized += (_, _) => {
-            RefreshResources(w);
-        };
+        w.SourceInitialized += (_, _) => ApplyNativeChrome(w);
     }
     static void RefreshResources(Window window)
     {
@@ -130,10 +144,12 @@ public static class Theme
         foreach (var key in Current.Colors.Keys) window.Resources[key] = Token(key);
         window.Resources["ControlRadius"] = new CornerRadius(Current.ControlRadius);
         window.Resources["ToolRadius"] = new CornerRadius(Current.ToolRadius);
-        window.Resources["InputRadius"] = new CornerRadius(Current.Id is "linen" or "color-play"?Current.ControlRadius:0);
+        window.Resources["InputRadius"] = new CornerRadius(Math.Max(4, Current.ControlRadius));
+        window.Resources["PinInset"] = new Thickness(Current.Id == "color-play" ? 7 : 5);
+        window.Resources["PinRadius"] = new CornerRadius(Current.ControlRadius + 2);
         window.Resources["PanelRadius"] = new CornerRadius(Current.Id switch {
             "darkroom" => 1, "color-play" => 17, "linen" => 11, "porcelain" => 9,
-            _ => Current.OriginalArtwork ? Current.ControlRadius + 2 : 9
+            _ => Current.OriginalArtwork ? Current.ControlRadius + 2 : 8
         });
         window.Resources["PanelBorder"] = new Thickness(Current.Id == "darkroom" ? 1 : Current.Id == "porcelain" ? 1 : .7);
         window.Resources["ToolPadding"] = Current.Id == "color-play" ? new Thickness(10, 7, 10, 7) : Current.Id == "darkroom" ? new Thickness(7, 5, 7, 5) : new Thickness(8, 6, 8, 6);
@@ -151,7 +167,7 @@ public static class Theme
         window.Resources["ToolSelectedOutline"] = Current.Id=="color-play" ? Brush("#ABD2E9") : Accent;
         window.Resources["ControlHighlight"] = materialControls ? Brush("#BBFFFFFF") : Brushes.Transparent;
         var materialWindow = window is not LineWindow && window is not ArrivalFlight && window is not CaptureWindow;
-        window.Resources["ThemeSurfaceTexture"] = materialWindow && !SystemParameters.HighContrast && RasterThemeArt.Has(Current)
+        window.Resources["ThemeSurfaceTexture"] = materialWindow && !SystemParameters.HighContrast && MaterialPanel.TextureOpacity(Current) > 0 && RasterThemeArt.Has(Current)
             ? RasterThemeArt.Surface(Current.Id) : Brushes.Transparent;
         if(SystemParameters.HighContrast) {
             window.Resources["ToolRestSurface"]=SystemColors.ControlBrush; window.Resources["ToolRestOutline"]=SystemColors.WindowTextBrush;
@@ -172,8 +188,19 @@ public static class Theme
             var noNonClient=1;DwmSetWindowAttribute(hwnd,2,ref noNonClient,4);
             return;
         }
+        if (window.AllowsTransparency) return;
         var dark=Dark?1:0;DwmSetWindowAttribute(hwnd,20,ref dark,4);
         var corners=Current.Id=="darkroom"?1:Current.Id=="porcelain"?3:2;DwmSetWindowAttribute(hwnd,33,ref corners,4);
+        // Restore system defaults if high contrast is enabled on a live HWND.
+        void SetColor(int attribute, string token)
+        {
+            var color = Current.Color(token);
+            int value = SystemParameters.HighContrast ? -1 : color.R | (color.G << 8) | (color.B << 16);
+            _ = DwmSetWindowAttribute(hwnd, attribute, ref value, sizeof(int));
+        }
+        SetColor(35, "WindowSurface");
+        SetColor(36, "Ink");
+        SetColor(34, "Outline");
     }
     public static Border Panel(UIElement child, string? marginResource = null)
     {

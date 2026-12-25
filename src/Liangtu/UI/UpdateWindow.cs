@@ -25,14 +25,14 @@ internal sealed class UpdateWindow : Window
     public UpdateWindow(Func<PreparedUpdate,Task<bool>> handoff,bool includePrerelease=false,Action<bool>? savePrerelease=null)
     {
         this.handoff=handoff;Title="晾图 · Windows 更新";Width=600;Height=535;MinWidth=500;MinHeight=440;Theme.WindowStyle(this);
-        var panel=new Grid{Margin=new Thickness(24)};
+        var panel=new Grid{Margin=new Thickness(20)};
         foreach(var height in new[]{GridLength.Auto,GridLength.Auto,GridLength.Auto,new GridLength(1,GridUnitType.Star),GridLength.Auto,GridLength.Auto})panel.RowDefinitions.Add(new RowDefinition{Height=height});
         Content=panel;
-        var heading=Theme.Text("保持晾图更新",24);heading.FontWeight=FontWeights.SemiBold;panel.Children.Add(heading);
+        var heading=Theme.Heading("保持晾图更新");panel.Children.Add(heading);
         var info=Theme.Text($"当前版本 {UpdateService.CurrentVersion} · {(UpdateService.Installed?"安装版":"便携版")} · Windows x64\n官方源：github.com/shelter1995/liangtu/releases",12,Theme.Muted);info.Margin=new Thickness(0,10,0,12);Grid.SetRow(info,1);panel.Children.Add(info);
         prerelease=new CheckBox{Content="包括 Windows 预发布版本",IsChecked=includePrerelease,Margin=new Thickness(0,0,0,12)};Grid.SetRow(prerelease,2);panel.Children.Add(prerelease);
         notes=new TextBox{Text="点击“检查更新”读取官方 Windows 发布记录。\n\n也可以导入可信来源提供的更新 ZIP 包。包内必须包含版本元数据和 SHA256 校验清单。",IsReadOnly=true,TextWrapping=TextWrapping.Wrap,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,Padding=new Thickness(12),Background=Theme.ControlSurface,Foreground=Theme.Ink};Grid.SetRow(notes,3);panel.Children.Add(notes);
-        var feedback=new StackPanel{Margin=new Thickness(0,12,0,8)};status=Theme.Text("尚未检查更新。",12,Theme.Muted);progress=new ProgressBar{Height=5,Minimum=0,Maximum=100,Margin=new Thickness(0,8,0,0),Visibility=Visibility.Collapsed};feedback.Children.Add(status);feedback.Children.Add(progress);Grid.SetRow(feedback,4);panel.Children.Add(feedback);
+        var feedback=new StackPanel{Margin=new Thickness(0,12,0,8)};status=Theme.Text("尚未检查更新。",12,Theme.Muted);progress=new ProgressBar{Height=4,Minimum=0,Maximum=100,Margin=new Thickness(0,8,0,0),Visibility=Visibility.Collapsed};feedback.Children.Add(status);feedback.Children.Add(progress);Grid.SetRow(feedback,4);panel.Children.Add(feedback);
         var actions=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right};Grid.SetRow(actions,5);panel.Children.Add(actions);
         import=Theme.Button("导入更新包",()=>_=ImportAsync());check=Theme.Button("检查更新",()=>_=CheckAsync());download=Theme.Button("下载更新",()=>_=DownloadAsync());apply=Theme.Primary("退出并更新",()=>_=ApplyAsync());cancel=Theme.Button("取消",()=>operation?.Cancel());
         foreach(var button in new[]{import,check,download,apply,cancel})actions.Children.Add(button);download.IsEnabled=false;apply.IsEnabled=false;cancel.Visibility=Visibility.Collapsed;

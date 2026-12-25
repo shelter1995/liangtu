@@ -79,22 +79,26 @@ internal sealed class BasketVisual : FrameworkElement
 internal sealed class ClothesPegVisual : FrameworkElement
 {
     public ThemeProfile? Palette { get; init; }
+    public PegLayer Layer { get; init; } = PegLayer.Full;
     public int Variant { get; set; }
     Brush Ink(string key) => ThemeArtwork.Color(Palette ?? Theme.Current, key);
     public static readonly DependencyProperty OpeningProperty = DependencyProperty.Register(nameof(Opening), typeof(double), typeof(ClothesPegVisual), new FrameworkPropertyMetadata(0d, FrameworkPropertyMetadataOptions.AffectsRender));
     public double Opening { get => (double)GetValue(OpeningProperty); set => SetValue(OpeningProperty, value); }
     public ClothesPegVisual() { Width = 26; Height = 40; IsHitTestVisible = false; }
-    public void Open(bool open, double duration = .18) => BeginAnimation(OpeningProperty, new DoubleAnimation(open ? 1 : 0, TimeSpan.FromSeconds(SystemParameters.ClientAreaAnimation ? duration : 0)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+    public void Open(double target, double duration = .18) => BeginAnimation(OpeningProperty, new DoubleAnimation(Opening, target, TimeSpan.FromSeconds(SystemParameters.ClientAreaAnimation ? duration : 0)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
     protected override void OnRender(DrawingContext dc)
     {
         dc.PushTransform(new ScaleTransform(ActualWidth / 26, ActualHeight / 40));
         var profile = Palette ?? Theme.Current;
-        if (RasterThemeArt.Has(profile) || profile.OriginalArtwork) { ThemeArtwork.Peg(dc, profile, Opening, Variant); dc.Pop(); return; }
+        if (RasterThemeArt.Has(profile) || profile.OriginalArtwork) { ThemeArtwork.Peg(dc, profile, Opening, Variant, Layer); dc.Pop(); return; }
         dc.PushTransform(new RotateTransform(12,13,18));
         // Two overlapping blades viewed obliquely: front/rear, not pincers.
-        dc.PushTransform(new RotateTransform(-3 * Opening,18,19));
-        dc.DrawGeometry(Ink("PegSide"),null,Geometry.Parse("M14,3 L22,5 Q24,6 23,9 L20,35 L13,37 Z"));
-        dc.DrawRoundedRectangle(Ink("PegBack"),new Pen(Ink("PegEdge"),.6),new Rect(10,2,10,34),3,3); dc.Pop();
+        if (Layer != PegLayer.Front) {
+            dc.PushTransform(new RotateTransform(-3 * Opening,18,19));
+            dc.DrawGeometry(Ink("PegSide"),null,Geometry.Parse("M14,3 L22,5 Q24,6 23,9 L20,35 L13,37 Z"));
+            dc.DrawRoundedRectangle(Ink("PegBack"),new Pen(Ink("PegEdge"),.6),new Rect(10,2,10,34),3,3); dc.Pop();
+        }
+        if (Layer == PegLayer.Back) { dc.Pop(); dc.Pop(); return; }
         dc.PushTransform(new RotateTransform(11 * Opening,18,19));
         dc.DrawRoundedRectangle(Ink("PegFace"),new Pen(Ink("PegEdge"),.65),new Rect(5,3,12,35),3,3);
         dc.DrawLine(new Pen(Ink("PegHighlight"),1),new Point(8,6),new Point(14,6));
@@ -109,10 +113,11 @@ internal sealed class ClothesPegVisual : FrameworkElement
 
 internal sealed class PegHold
 {
+    internal const double Duration = .45;
     double? began;
     public bool Active => began != null;
     public void Begin(double now) => began = now;
     public void Cancel() => began = null;
     public void Move(double distance) { if (distance > 6) Cancel(); }
-    public bool Complete(double now) { if (began is not double start || now - start < .45) return false; began = null; return true; }
+    public bool Complete(double now) { if (began is not double start || now - start < Duration) return false; began = null; return true; }
 }

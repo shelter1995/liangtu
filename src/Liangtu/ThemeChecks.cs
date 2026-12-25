@@ -136,11 +136,15 @@ internal static class ThemeChecks
                     foreach(var p in ThemeProfiles.All) {
                         Theme.Select(p.Id);
                         if(!ReferenceEquals(panel.Child,child) || panel.CornerRadius != (CornerRadius)host.Resources["PanelRadius"]) throw new Exception("Stale panel geometry: "+p.Id);
-                        if(!SystemParameters.HighContrast && host.Resources["ThemeSurfaceTexture"] != RasterThemeArt.Surface(p.Id)) throw new Exception("Stale surface texture: "+p.Id);
+                        var expected = SystemParameters.HighContrast || p.Id is "sky" or "night" ? (Brush)Brushes.Transparent : RasterThemeArt.Surface(p.Id);
+                        if(host.Resources["ThemeSurfaceTexture"] != expected || ((CornerRadius)host.Resources["InputRadius"]).TopLeft < 4)
+                            throw new Exception("Stale surface texture or square input: "+p.Id);
                     }
                     Theme.Select("color-play"); Capture(new MaterialPanel(),10,10,Theme.Current.Color("WindowSurface"));
                     host.Close();
                 });
+                foreach (var p in ThemeProfiles.All)
+                    Check(p.Id + " rigid blades stay solid and hide the rear jaw at closed, half-open and open poses", () => VerifyPegLayers(p));
                 Check("basket mouth contract and peg animation render for every material at 100 150 and 200 percent", () => {
                     foreach(var p in ThemeProfiles.All) {
                         foreach(var scale in new[]{1d,1.5,2d}) {
@@ -295,6 +299,20 @@ internal static class ThemeChecks
                             ((TranslateTransform)lineCanvas.RenderTransform).BeginAnimation(TranslateTransform.YProperty, null); ((TranslateTransform)lineCanvas.RenderTransform).Y = 0;
                             foreach (var element in lineCanvas.Children.OfType<UIElement>()) element.InvalidateVisual();
                             var shelf = Capture((FrameworkElement)line.Content, 1500, 220, profile.Color("WindowSurface"));
+                            var group = (Grid)lineCanvas.Children.OfType<Card>().First().Children[0];
+                            var paintOrder = Enumerable.Range(0, group.Children.Count).Select(i => VisualTreeHelper.GetChild(group, i)).ToList();
+                            var rear = paintOrder.OfType<ClothesPegVisual>().Single();
+                            var frame = paintOrder.OfType<GlassBorder>().First();
+                            var pinHost = paintOrder.OfType<Border>().Single(b => b.Child is ClothesPegVisual);
+                            var front = (ClothesPegVisual)pinHost.Child;
+                            if (rear.Layer != PegLayer.Back || front.Layer != PegLayer.Front || rear.Variant != front.Variant ||
+                                paintOrder.IndexOf(rear) >= paintOrder.IndexOf(frame) || paintOrder.IndexOf(frame) >= paintOrder.IndexOf(pinHost) ||
+                                (rear.TranslatePoint(new Point(), group)-front.TranslatePoint(new Point(), group)).Length > .01)
+                                throw new Exception("Misaligned card peg or incorrect paint order: " + profile.Id);
+                            front.Opening = .58;
+                            if (rear.Opening != front.Opening || rear.RenderTransform != pinHost.RenderTransform)
+                                throw new Exception("Rear jaw out of sync: " + profile.Id);
+                            front.Opening = 0;
                             var edit = CaptureWindow(editor, 1100, 740); var bin = CaptureWindow(basket, 1000, 640); var updates = CaptureWindow(update, 620, 540); var pinned = CaptureWindow(pin, 450, 300); var themes = CaptureWindow(picker, 1000, 740);
                             if(profile.OriginalArtwork) MediaTools.SavePng(CaptureWindow(editor,760,520),Path.Combine(Settings.Root,profile.Id+"-editor-compact.png"));
                             var buttons=picker.ThemeButtons;
@@ -337,14 +355,75 @@ internal static class ThemeChecks
         return app.Run();
     }
     static void Clean(EditorWindow editor) { for (int i = 0; i < 40; i++) editor.Undo(); editor.Close(); }
+    static void VerifyPegLayers(ThemeProfile p)
+    {
+        // A single draw of each source at the specified pivot is the reference.
+        // Compare premultiplied BGRA, including coverage at antialiased edges.
+        var colors = p.Id == "color-play" ? new[] { "", "-peach", "-butter" } : new[] { "" };
+        var (px,py,backAngle,frontAngle) = p.Id switch {
+            "color-play" => (.42,.16,-1.5,8.0),
+            "linen" => (.72,.52,-6.5,8.5),
+            _ => (.56,.51,-7.5,7.5)
+        };
+        for (int variant = 0; variant < colors.Length; variant++) {
+            var part = "peg-closed" + colors[variant];
+            var back = RasterThemeArt.Image(p.Id, part + "-back");
+            var front = RasterThemeArt.Image(p.Id, part + "-front");
+            if (front.PixelWidth != back.PixelWidth || front.PixelHeight != back.PixelHeight)
+                throw new Exception("Misregistered blades: " + part);
+            double width = 38d * front.PixelWidth / front.PixelHeight;
+            var rect = new Rect(13-width/2, 1, width, 38);
+            var before = RasterThemeArt.DecodeOperations;
+            foreach (var opening in new[] { 0d, .5, 1d }) {
+                byte[] Render(PegLayer layer, bool reference, bool sandwich = false)
+                {
+                    var visual = new DrawingVisual();
+                    using (var dc = visual.RenderOpen()) {
+                        void Draw(PegLayer side) {
+                            if (!reference) { RasterThemeArt.Peg(dc,p,opening,variant,side); return; }
+                            void Blade(BitmapSource image, double angle) {
+                                dc.PushTransform(new RotateTransform(angle * opening,rect.X+width*px,1+38*py));
+                                dc.DrawImage(image,rect);
+                                dc.Pop();
+                            }
+                            if (side != PegLayer.Front) Blade(back,backAngle);
+                            if (side != PegLayer.Back) Blade(front,frontAngle);
+                        }
+                        if (sandwich) {
+                            Draw(PegLayer.Back);
+                            dc.DrawRectangle(Brushes.White,null,new Rect(0,24,26,16));
+                            Draw(PegLayer.Front);
+                        } else Draw(layer);
+                    }
+                    var output = new RenderTargetBitmap(156,240,576,576,PixelFormats.Pbgra32);
+                    output.Render(visual);
+                    return Pixels(output);
+                }
+                foreach (var layer in new[] { PegLayer.Back, PegLayer.Front, PegLayer.Full }) {
+                    var pixels = Render(layer,false);
+                    if (!pixels.SequenceEqual(Render(layer,true)) ||
+                        !Enumerable.Range(0,pixels.Length/4).Any(i => pixels[4*i+3] >= 250))
+                        throw new Exception($"Ghost or missing blade: {part} {layer} at {opening}");
+                }
+                if (!Render(PegLayer.Full,false,true).SequenceEqual(Render(PegLayer.Full,true,true)))
+                    throw new Exception($"Rear blade leaked over the photo: {part} at {opening}");
+            }
+            if (RasterThemeArt.DecodeOperations != before) throw new Exception("Unexpected pose decode: "+part);
+        }
+    }
     static void ArtworkBoard(ThemeProfile p)
     {
         var root=new Canvas { Width=960, Height=480, Background=new SolidColorBrush(p.Color("WindowSurface")) };
         void Add(FrameworkElement el,double x,double y) { Canvas.SetLeft(el,x); Canvas.SetTop(el,y); root.Children.Add(el); }
         var title=new TextBlock { Text=p.Name+" · 实体素材原生渲染", Foreground=new SolidColorBrush(p.Color("Ink")), FontFamily=Theme.Font, FontSize=24 }; Add(title,24,18);
         Add(new BasketVisual { Palette=p,Width=256,Height=304 },20,95);
-        Add(new ClothesPegVisual { Palette=p,Width=78,Height=120 },315,118);
-        Add(new ClothesPegVisual { Palette=p,Width=78,Height=120,Opening=1 },425,118);
+        for (int pose = 0; pose < 2; pose++) {
+            var x = 315 + 110 * pose;
+            ClothesPegVisual Peg(PegLayer layer) => new() { Palette=p, Layer=layer, Width=78, Height=120, Variant=pose, Opening=pose };
+            Add(Peg(PegLayer.Back), x, 92);
+            Add(new ThemeFramePreview(p) { Width=100, Height=94, Variant=pose }, x-11, 164);
+            Add(Peg(PegLayer.Front), x, 92);
+        }
         Add(new ThemeScene(p),565,85);
         Add(new BasketVisual { Palette=p,Width=72,Height=86 },320,300);
         Add(new BasketVisual { Palette=p,Width=20,Height=20,Compact=true },425,340);
