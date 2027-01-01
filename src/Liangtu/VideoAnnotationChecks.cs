@@ -30,8 +30,11 @@ internal static class VideoAnnotationChecks
                     var surface = window.AnnotationSurface;
                     var undo = Children<Button>(window).Single(b => (b.ToolTip as string)?.StartsWith("撤销") == true);
                     var redo = Children<Button>(window).Single(b => (b.ToolTip as string)?.StartsWith("重做") == true);
-                    await Test("both video save buttons advertise overwrite and copy shortcuts", () => {
-                        Assert(Children<Button>(window).Count(b => Equals(b.ToolTip, "覆盖保存 · Ctrl + S / 另存副本 · Ctrl + Shift + S")) == 2, "Missing save shortcut hint");
+                    await Test("only the primary video save button advertises overwrite and copy shortcuts", () => {
+                        var buttons = Children<Button>(window).ToArray();
+                        const string hint = "覆盖保存 · Ctrl + S / 另存副本 · Ctrl + Shift + S";
+                        Assert(buttons.Count(b => Equals(b.ToolTip, hint)) == 1 &&
+                            Equals(buttons.Single(b => Equals(b.Content, "保存片段")).ToolTip, hint), "Expected one primary save button with both shortcuts");
                         return Task.CompletedTask;
                     });
                     await Test("text creates a timed element and undo restores video document",() => {
@@ -246,7 +249,7 @@ internal static class VideoAnnotationChecks
                             end.Focus(); start.Text = "1.5"; end.Text = "invalid"; save.Focus();
                             save.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                             Assert(edit.IsVisible && edit.Playback.Ready && !edit.IsSaving && edit.PendingSaveTask == null, "Invalid trim started saving");
-                            Assert(end.Text == "invalid" && end.BorderBrush == Brushes.IndianRed && edit.Timeline.Range.Start == 0, "Input lost or range partially committed");
+                            Assert(end.Text == "invalid" && end.BorderBrush == Theme.Token("DangerInk") && edit.Timeline.Range.Start == 0, "Input lost or range partially committed");
                             Assert(Children<TextBlock>(edit).Any(t => t.Text.Contains("有效的结束时间")), "No trim end error");
                             return Task.CompletedTask;
                         });

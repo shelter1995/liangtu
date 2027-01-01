@@ -23,7 +23,8 @@ public sealed class LineWindow : Window
     readonly BasketVisual basketArt = new();
     readonly TranslateTransform basketFollow = new();
     double revealStarted = -10;
-    internal double ArrivalLeadIn => Math.Max(0, .32 - (clock.Elapsed.TotalSeconds - revealStarted));
+    internal double ArrivalLeadIn => Math.Max(0, .04 - (clock.Elapsed.TotalSeconds - revealStarted));
+    internal double RevealOffset => slide.Y;
     readonly Dictionary<Photo, (Rect target, Action complete,PinAppearance? appearance,Action? landed,Func<(PinAppearance? appearance,Rect? bounds)>? refresh)> pinTransfers = new();
     readonly Dictionary<MediaTransferVisual, Action> flights = new();
     readonly Dictionary<DesktopTransfer, Action> desktopFlights = new();
@@ -473,7 +474,7 @@ public sealed class LineWindow : Window
         if (sender != null && !IsVisible) return;
         var anchor = Canvas.GetLeft(basketButton) + basketButton.Width/2;
         basketFollow.Y = Rope.Offset(anchor, LayoutWidth, rope.Deflection);
-        if (ActiveTransferCount == 0) basketArt.Sway = IsVisible && SystemParameters.ClientAreaAnimation ? Math.Sin(clock.Elapsed.TotalSeconds * 1.45) * 1.2 : 0;
+        if (!HasActiveFlight) basketArt.Sway = IsVisible && SystemParameters.ClientAreaAnimation ? Math.Sin(clock.Elapsed.TotalSeconds * 1.45) * 1.2 : 0;
         foreach (var card in cards.Values)
             card.FollowRope(Rope.Offset(Canvas.GetLeft(card) + LineMotion.Reflow(card).X + 125, LayoutWidth, rope.Deflection));
     }
@@ -491,6 +492,14 @@ public sealed class LineWindow : Window
     }
     internal bool CanAnimateTransfer => IsVisible && Revealed && SystemParameters.ClientAreaAnimation && !app.Settings.GameDoNotDisturb;
     internal int ActiveTransferCount => flights.Count + desktopFlights.Count;
+    internal bool HasActiveFlight {
+        get {
+            if (ActiveTransferCount != 0) return true;
+            foreach (var card in cards.Values)
+                if (card.HasActiveFlight) return true;
+            return false;
+        }
+    }
     internal bool CanPinTransfer(Photo photo) => CanAnimateTransfer && cards.ContainsKey(photo.Path);
     internal void HoldReturnSource(Photo photo,Action release) => returnSources[photo]=(release,null);
     internal bool HoldingReturnSource(Photo photo) => returnSources.ContainsKey(photo);

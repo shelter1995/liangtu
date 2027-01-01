@@ -34,13 +34,20 @@ public static class Theme
     public static event Action? Changed;
     public static void Select(string? id)
     {
-        selected = ThemeProfiles.Valid(id) ? id! : "system"; active = ThemeProfiles.Resolve(selected, SystemDark); RasterThemeArt.RetainTheme(active); lastPalette = ""; EnsurePalette();
+        var nextSelected = ThemeProfiles.Valid(id) ? id! : "system";
+        var nextProfile = ThemeProfiles.Resolve(nextSelected, SystemDark);
+        if (nextSelected == selected && nextProfile == active && lastPalette == PaletteKey(nextProfile)) return;
+        selected = nextSelected;
+        active = nextProfile;
+        RasterThemeArt.RetainTheme(active);
+        EnsurePalette();
         if (Application.Current != null) foreach (Window window in Application.Current.Windows) { RefreshResources(window); InvalidateTree(window); if (window.Content is DependencyObject content) InvalidateTree(content); }
         Changed?.Invoke();
     }
+    static string PaletteKey(ThemeProfile profile) => profile.Id + ":" + SystemParameters.HighContrast;
     static void EnsurePalette()
     {
-        var profile = Current; var key = profile.Id + ":" + SystemParameters.HighContrast;
+        var profile = Current; var key = PaletteKey(profile);
         if (lastPalette == key) return; lastPalette = key;
         foreach (var pair in profile.Colors) values.Values[pair.Key] = profile.Color(pair.Key);
         if (SystemParameters.HighContrast) {
@@ -48,7 +55,8 @@ public static class Theme
             values.Values["ControlSurface"] = SystemColors.ControlColor;
             values.Values["ActionFill"] = SystemColors.ControlColor; values.Values["OnAccent"] = SystemColors.HighlightTextColor;
             foreach (var name in new[] { "Ink", "Muted", "Outline", "ActionInk", "DangerInk" }) values.Values[name] = SystemColors.WindowTextColor;
-            values.Values["Accent"] = values.Values["Selection"] = values.Values["Hover"] = SystemColors.HighlightColor;
+            values.Values["Accent"] = values.Values["Selection"] = SystemColors.HighlightColor;
+            values.Values["Hover"] = SystemColors.WindowColor;
             values.Values["SelectionInk"] = values.Values["SelectionMuted"] = SystemColors.HighlightTextColor;
         }
         values.Notify();
@@ -82,9 +90,6 @@ public static class Theme
     {
         var button = Button(label, action);
         button.SetResourceReference(FrameworkElement.StyleProperty, "PrimaryButton");
-        button.Background = Accent;
-        button.Foreground = Token("OnAccent");
-        button.BorderBrush = button.Background;
         return button;
     }
     public static BitmapSource AppImage => ThemeIcons.AppImage(Current);
@@ -212,6 +217,7 @@ public static class Theme
     }
     static void InvalidateTree(DependencyObject root)
     {
+        if (root is Image or MediaElement) return;
         if (root is UIElement element) element.InvalidateVisual();
         for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++) InvalidateTree(VisualTreeHelper.GetChild(root, i));
     }

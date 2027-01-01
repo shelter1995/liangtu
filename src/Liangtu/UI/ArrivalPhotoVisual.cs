@@ -9,11 +9,14 @@ internal sealed class ArrivalPhotoVisual : FrameworkElement
     readonly VisualCollection layers;
     readonly DrawingVisual shadow = new(), mat = new(), panel = new(), controls = new(), photo = new(), edge = new();
     readonly MatrixTransform shadowMap = new(), matMap = new(), panelMap = new();
-    readonly RectangleGeometry photoClip = new(), matClip = new();
+    readonly RectangleGeometry photoClip = new(), matClip = new(), outline = new(), shadowShape = new();
     ThemeProfile? profile;
     Size imageSize;
     bool highContrast;
-    FrameMorph? morph;
+    FrameMorph morph = new(null, true, 1, 1);
+    internal BitmapScalingMode ScalingMode => RenderOptions.GetBitmapScalingMode(photo);
+    internal double MatOpacity => mat.Opacity;
+    internal double EdgeOpacity => edge.Opacity;
     protected override int VisualChildrenCount => layers?.Count ?? 0;
     protected override Visual GetVisualChild(int index) => layers[index];
     internal Rect ImageBounds { get; private set; }
@@ -44,8 +47,10 @@ internal sealed class ArrivalPhotoVisual : FrameworkElement
         Height = size.Height + inset.Top + inset.Bottom;
         CurrentFrameBounds = new Rect(0,0,Width,Height);
         var radius = Math.Min(theme.FrameRadius, Math.Min(Width,Height)/2);
+        shadowShape.Rect = CurrentFrameBounds;
+        shadowShape.RadiusX = shadowShape.RadiusY = radius;
         using (var dc = shadow.RenderOpen())
-            dc.DrawRoundedRectangle(Brushes.Black, null, CurrentFrameBounds, radius, radius);
+            dc.DrawGeometry(Brushes.Black, null, shadowShape);
         using (var dc = mat.RenderOpen()) {
             // The linen sprite's feathered edge grows with a retained transform.
             // Keep paper under the grain so it cannot expose the desktop.
@@ -56,11 +61,10 @@ internal sealed class ArrivalPhotoVisual : FrameworkElement
         using (var dc = photo.RenderOpen()) dc.DrawImage(bitmap, ImageBounds);
         photoClip.Rect = ImageBounds;
         photoClip.RadiusX = photoClip.RadiusY = theme.PhotoImageRadius;
-        var outline = ImageBounds;
-        outline.Inflate(-.25,-.25);
-        var corner = Math.Max(0,theme.PhotoImageRadius-.25);
+        outline.Rect = Rect.Inflate(ImageBounds,-.25,-.25);
+        outline.RadiusX = outline.RadiusY = Math.Max(0,theme.PhotoImageRadius-.25);
         using (var dc = edge.RenderOpen())
-            dc.DrawRoundedRectangle(null, new Pen(Theme.Token("FrameEdge"),.5), outline, corner, corner);
+            dc.DrawGeometry(null, new Pen(Theme.Token("FrameEdge"),.5), outline);
         UpdateShadow(theme.ShadowOpacity, 2, 2, 3);
         DrawingBuildCount++;
     }
@@ -68,11 +72,11 @@ internal sealed class ArrivalPhotoVisual : FrameworkElement
     internal void SetMorph(FrameMorph transition)
     {
         morph = transition;
-        UpdatePin(transition.Pin);
+        if (transition.Pin is { } pin) UpdatePin(pin);
     }
     internal void UpdatePin(PinAppearance pin)
     {
-        morph?.UpdatePin(pin);
+        morph.UpdatePin(pin);
         using (var dc = panel.RenderOpen()) dc.DrawDrawing(pin.Body);
         using (var dc = controls.RenderOpen()) dc.DrawDrawing(pin.Controls);
     }
@@ -90,7 +94,6 @@ internal sealed class ArrivalPhotoVisual : FrameworkElement
 
     internal Rect FrameAt(ArrivalPose pose, double progress)
     {
-        if (morph == null) return new Rect(0,0,Width,Height);
         var inset = morph.At(profile!,progress).Insets;
         return FrameRect(pose,inset);
     }
@@ -103,9 +106,8 @@ internal sealed class ArrivalPhotoVisual : FrameworkElement
     }
     internal void SetPose(ArrivalPose pose,double progress)
     {
-        if (morph == null) return;
         var mode = progress is > 0 and < 1 ? BitmapScalingMode.Linear : BitmapScalingMode.HighQuality;
-        if (RenderOptions.GetBitmapScalingMode(photo) != mode) RenderOptions.SetBitmapScalingMode(photo, mode);
+        if (ScalingMode != mode) RenderOptions.SetBitmapScalingMode(photo, mode);
         var sx = Math.Max(.001,pose.XAxis.Length/imageSize.Width);
         var sy = Math.Max(.001,pose.YAxis.Length/imageSize.Height);
         var state = morph.At(profile!,progress);
@@ -117,19 +119,26 @@ internal sealed class ArrivalPhotoVisual : FrameworkElement
         // Retain the material behind the incoming panel until it covers the
         // entire mat. The separate, fully opaque photo never participates in the blend.
         matMap.Matrix = Fit(rect, Width, Height);
-        mat.Opacity = state.PinWeight == 1 ? 0 : 1;
-        if (state.PinWeight is > 0 and < 1) {
+        mat.Opacity = state.MatOpacity;
+        if (state.PinWeight is > 0 and < 1 || morph.Pin == null && state.EdgeOpacity is > 0 and < 1) {
             matClip.Rect = new Rect(0,0,Width,Height);
             matClip.RadiusX = state.Radius / (sx * matMap.Matrix.M11);
             matClip.RadiusY = state.Radius / (sy * matMap.Matrix.M22);
             mat.Clip = matClip;
         } else mat.Clip = null;
-        panelMap.Matrix = Fit(rect, morph.Pin.Size.Width, morph.Pin.Size.Height);
+        if (morph.Pin is { } pin)
+            panelMap.Matrix = Fit(rect, pin.Size.Width, pin.Size.Height);
+        else {
+            shadowShape.RadiusX = state.Radius / (sx * shadowMap.Matrix.M11);
+            shadowShape.RadiusY = state.Radius / (sy * shadowMap.Matrix.M22);
+            outline.RadiusX = Math.Max(0, state.ImageRadius / sx - .25);
+            outline.RadiusY = Math.Max(0, state.ImageRadius / sy - .25);
+        }
         panel.Opacity = state.PinWeight;
         controls.Opacity = state.Controls;
         photoClip.RadiusX = state.ImageRadius / sx;
         photoClip.RadiusY = state.ImageRadius / sy;
-        edge.Opacity = (1 - state.PinWeight) * Math.Min(1, morph.LineScaleX / sx);
+        edge.Opacity = state.EdgeOpacity * Math.Min(1, morph.LineScaleX / sx);
     }
 }
 
@@ -148,24 +157,21 @@ internal readonly record struct ArrivalPose(Point Origin, Vector XAxis, Vector Y
         var x=XAxis/image.Width;var y=YAxis/image.Height;
         return new Matrix(x.X,x.Y,y.X,y.Y,Origin.X-x.X*image.X-y.X*image.Y,Origin.Y-x.Y*image.X-y.Y*image.Y);
     }
-    internal static ArrivalPose Travel(Rect from,ArrivalPose to,double progress)
-    {
-        if(progress<=0)return FromRect(from);if(progress>=1)return to;
-        var t=MotionCurve.Ease(progress);var width=to.XAxis.Length;var height=to.YAxis.Length;
-        var rect=MediaTransferVisual.Travel(from,new Rect(to.Center.X-width/2,to.Center.Y-height/2,width,height),progress);
-        var angle=Math.Atan2(to.XAxis.Y,to.XAxis.X)*t;
-        var x=new Vector(Math.Cos(angle)*rect.Width,Math.Sin(angle)*rect.Width);
-        var y=new Vector(-Math.Sin(angle)*rect.Height,Math.Cos(angle)*rect.Height);
-        var center=new Point(rect.X+rect.Width/2,rect.Y+rect.Height/2);
-        return new ArrivalPose(center-(x+y)/2,x,y);
-    }
-    internal static ArrivalPose Travel(ArrivalPose from,ArrivalPose to,double progress)
+    internal static ArrivalPose Travel(Rect from,ArrivalPose to,double progress) =>
+        Travel(FromRect(from),to,progress,capture:true);
+
+    internal static ArrivalPose Travel(ArrivalPose from,ArrivalPose to,double progress,bool capture=false)
     {
         if(progress<=0)return from;if(progress>=1)return to;
         var start=new Rect(from.Center.X-from.XAxis.Length/2,from.Center.Y-from.YAxis.Length/2,from.XAxis.Length,from.YAxis.Length);
         var end=new Rect(to.Center.X-to.XAxis.Length/2,to.Center.Y-to.YAxis.Length/2,to.XAxis.Length,to.YAxis.Length);
-        var rect=MediaTransferVisual.Travel(start,end,progress);var t=MotionCurve.Ease(progress);
+        var remaining = 1 - progress;
+        var t = capture ? 1 - remaining * remaining * remaining : MotionCurve.Ease(progress);
+        var rect=MediaTransferVisual.TravelAt(start,end,t,capture);
         var angle=Math.Atan2(from.XAxis.Y,from.XAxis.X)+(Math.Atan2(to.XAxis.Y,to.XAxis.X)-Math.Atan2(from.XAxis.Y,from.XAxis.X))*t;
+        // Grow the corner displacement in shelf pixels. Applying the shelf
+        // tilt to a still-wide 4K capture can send a corner above the screen.
+        if (capture) angle *= Math.Min(1, end.Width / rect.Width);
         var x=new Vector(Math.Cos(angle)*rect.Width,Math.Sin(angle)*rect.Width);var y=new Vector(-Math.Sin(angle)*rect.Height,Math.Cos(angle)*rect.Height);
         return new ArrivalPose(new Point(rect.X+rect.Width/2,rect.Y+rect.Height/2)-(x+y)/2,x,y);
     }

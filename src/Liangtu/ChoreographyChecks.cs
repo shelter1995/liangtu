@@ -9,11 +9,32 @@ internal static class ChoreographyChecks
             var clock = new VisibleArrivalClock(); Assert(clock.Sample(1, false) == -1 && clock.Sample(100, false) == -1 && !clock.Started, "Hidden clock started");
             Assert(clock.Sample(500, true) == 0 && clock.Sample(500.5, true) > .49, "First visible time lost");
         });
-        test("peg arrives and opens before picture; closing starts only after picture stops", () => {
-            var first = ArrivalPhase.At(.18); Assert(first.PegOffset == 0 && first.PegOpen > .7 && !first.PictureVisible, "Peg not first");
-            foreach (var t in new[] { .3, .6, 1.0 }) { var phase = ArrivalPhase.At(t); Assert(phase.PegOpen == 1 && phase.Picture < 1, "Clamp closed on moving picture"); }
-            var clamp = ArrivalPhase.At(1.22); Assert(clamp.Picture == 1 && clamp.PegOpen > 0 && clamp.PegOpen < 1, "Closing phase incorrect");
-            Assert(ArrivalPhase.At(1.4).Finished && ArrivalPhase.At(1.4).PegOpen == 0, "Clamp did not finish");
+        test("peg opens during takeoff and closes only after the picture stops", () => {
+            Assert(ArrivalPhase.At(0) is { PictureVisible:true, Picture:0, PegOpen:0, PegOffset:-22 }, "Missing takeoff");
+            Assert(ArrivalPhase.At(.07) is { Picture:>0, PegOpen:>0 and <1, PegOffset:<0 }, "Opening and travel are not concurrent");
+            foreach (var t in new[] { .14, .3, .47 }) {
+                var phase = ArrivalPhase.At(t);
+                Assert(phase.PegOffset == 0 && phase.PegOpen == 1 && phase.Picture == t/.48, "Clamp closed on moving picture");
+            }
+            Assert(ArrivalPhase.At(.48) is { Picture:1, PegOpen:1 }, "Landing missed");
+            Assert(ArrivalPhase.At(.56) is { Picture:1, PegOpen:>0 and <1, Finished:false }, "Closing phase incorrect");
+            Assert(ArrivalPhase.Duration == .64 && ArrivalPhase.At(.64) is { Finished:true, PegOpen:0 }, "Clamp did not finish");
+        });
+        test("ascending capture converges without rising past the peg", () => {
+            var source = new Rect(-1600, 420, 900, 600);
+            var target = ArrivalPose.FromRect(new Rect(280, 35, 150, 100));
+            var previous = source.Top;
+            for (var i=1; i<=100; i++) {
+                var top = ArrivalPose.Travel(source,target,i/100d).Bounds.Top;
+                Assert(top <= previous && top >= target.Bounds.Top, "Capture overshot the shelf");
+                previous = top;
+            }
+            var full = new Rect(0, 0, 3840, 2160);
+            var tilt = new Matrix();
+            tilt.Rotate(2.5);
+            var tilted = new ArrivalPose(new Point(1700, 60), tilt.Transform(new Vector(272,0)), tilt.Transform(new Vector(0,153)));
+            for (var i=0; i<=100; i++)
+                Assert(ArrivalPose.Travel(full,tilted,i/100d).Bounds.Top >= 0, "A rotating 4K corner crossed the screen edge");
         });
         test("1 to100 photos reserve basket area and remain readable across viewport sizes", () => {
             foreach (var width in new[] { 640d, 1024, 1536, 1920, 2560 }) foreach (var count in new[] { 1, 6, 12, 25, 50, 100 }) {

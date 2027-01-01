@@ -60,18 +60,36 @@ internal static class MotionPolishChecks
                     foreach(var transform in ((TransformGroup)cardFrame.RenderTransform).Children.OfType<ScaleTransform>()) { transform.BeginAnimation(ScaleTransform.ScaleXProperty,null);transform.BeginAnimation(ScaleTransform.ScaleYProperty,null);transform.ScaleX=transform.ScaleY=1; }
                     cardFrame.UpdateLayout();
                     var image=(Image)((Grid)cardFrame.Child).Children[0];var size=image.RenderSize;var targetPose=card.ImageScreenPose();
+                    var cardRect=cardFrame.TransformToAncestor(line).TransformBounds(new Rect(cardFrame.RenderSize));
+                    var targetFrame=new MatrixTransform(ArrivalPose.WindowToScreen(line)).TransformBounds(cardRect);
                     var source=new Rect(bounds.Left+180,bounds.Top+700,320,200);
                     var flight=new ArrivalFlight(bitmap,line,source,targetPose,size,cardFrame.ArtVariant);flight.Prepare();
                     try {
                         flight.Present(ArrivalPose.FromRect(source),size);flight.UpdateLayout();
-                        Test(theme+" first carries its frame around the exact capture pixels",()=>Assert(Near(flight.RenderedScreenBounds,source)&&flight.RenderedFrameBounds.Contains(flight.RenderedScreenBounds)&&flight.RenderedFrameBounds.Width>source.Width&&flight.RenderedFrameBounds.Height>source.Height,"Frame covers/shrinks source content"));
+                        var delta = Error(flight.RenderedFrameBounds,source);
+                        log.Add($"MEASURE {theme} takeoff frame max error={delta:G6}px");
+                        Test(theme+" takeoff is an unframed capture at the exact screen bounds",()=>{
+                            Assert(delta < 1e-6 && flight.RenderedFrameBounds == flight.RenderedScreenBounds, "Capture inflated or displaced");
+                            Assert(flight.Appearance is { Insets:var inset, Radius:0, ImageRadius:0, ShadowOpacity:0 } && inset == new Thickness(0)
+                                && flight.MatOpacity == 0 && flight.EdgeOpacity == 0, "Visible takeoff decoration");
+                        });
                         var builds=flight.ArtworkBuildCount;
-                        for(int frameIndex=1;frameIndex<60;frameIndex++)flight.Present(ArrivalPose.Travel(source,targetPose,frameIndex/60d),size);
-                        flight.Present(targetPose,size);flight.UpdateLayout();
-                        var cardRect=cardFrame.TransformToAncestor(line).TransformBounds(new Rect(cardFrame.RenderSize));
-                        var targetFrame=new MatrixTransform(ArrivalPose.WindowToScreen(line)).TransformBounds(cardRect);
+                        for(int frameIndex=1;frameIndex<60;frameIndex++) {
+                            var progress=frameIndex/60d;
+                            var pose=ArrivalPose.Travel(source,targetPose,progress);
+                            flight.Present(pose,size,progress);
+                            if(frameIndex==36) Test(theme+" mid-flight mat grows in physical pixels independently of the photo",()=>{
+                                var mat=Theme.Current.PhotoMat;
+                                var limit=mat.Left*targetPose.XAxis.Length/size.Width;
+                                Assert(flight.Appearance is { Insets.Left:>0 } state && state.Insets.Left < limit
+                                    && flight.MatOpacity is >0 and <1 && flight.EdgeOpacity is >0 and <1, "Abrupt mat transition");
+                                Assert(Error(flight.RenderedScreenBounds,pose.Bounds)<1e-6 && flight.RenderedFrameBounds.Contains(flight.RenderedScreenBounds)
+                                    && flight.RenderedFrameBounds.Width>flight.RenderedScreenBounds.Width, "Mat changed the photo trajectory");
+                            });
+                        }
+                        flight.Present(targetPose,size,1);flight.UpdateLayout();
                         log.Add($"MEASURE {theme} imageExpected={targetPose.Bounds} imageActual={flight.RenderedScreenBounds} frameExpected={targetFrame} frameActual={flight.RenderedFrameBounds} size={size} mat={Theme.Current.PhotoMat}");
-                        Test(theme+" flight hands off both the tilted image and its mat without a jump",()=>Assert(Near(flight.RenderedScreenBounds,targetPose.Bounds)&&Near(flight.RenderedFrameBounds,targetFrame),"Content/frame endpoint does not match Card"));
+                        Test(theme+" flight hands off both the tilted image and its mat without a jump",()=>Assert(Error(flight.RenderedScreenBounds,targetPose.Bounds)<1e-6&&Error(flight.RenderedFrameBounds,targetFrame)<1e-6&&flight.MatOpacity==1,"Content/frame endpoint does not match Card"));
                         Test(theme+" frame drawing is retained across sixty flight frames",()=>Assert(flight.ArtworkBuildCount==builds&&flight.SurfaceExpansionCount==0,"Flight rebuilds art or resizes native surface per frame"));
                         DwmGetWindowAttribute(new WindowInteropHelper(flight).Handle,33,out var flightCorners,4);DwmGetWindowAttribute(new WindowInteropHelper(flight).Handle,38,out var flightBackdrop,4);
                         Test(theme+" flight is also a decoration-free native overlay",()=>Assert(flightCorners==1&&flightBackdrop==1,"Flight reintroduced DWM background"));
@@ -99,7 +117,7 @@ internal static class MotionPolishChecks
                         var actual=System.Drawing.Rectangle.FromLTRB(surface.Left,surface.Top,surface.Right,surface.Bottom);
                         Test($"large/partial capture {capture.Width}x{capture.Height} uses only visible desktop raster",()=>Assert(virtualScreen.Contains(actual)&&actual==flight.SurfaceBounds&&Near(flight.RenderedScreenBounds,capture),"HWND oversized or global image pose changed"));
                         log.Add($"MEASURE bounded framed flight: source={capture}, HWND={actual}, virtualDesktop={virtualScreen}, dpi={Native.GetDpiForWindow(new WindowInteropHelper(flight).Handle)}");
-                        for(int tick=0;tick<=120;tick++)flight.Present(ArrivalPose.Travel(capture,targetPose,tick/120d),finalImage.RenderSize);
+                        for(int tick=0;tick<=120;tick++)flight.Present(ArrivalPose.Travel(capture,targetPose,tick/120d),finalImage.RenderSize,tick/120d);
                         Test($"large/partial capture {capture.Width}x{capture.Height} does not resize its HWND every frame",()=>Assert(flight.SurfaceExpansionCount==0&&virtualScreen.Contains(flight.SurfaceBounds),"Clipped frame repeatedly expanded native surface"));
                         var before=flight.SurfaceBounds;var expansions=flight.SurfaceExpansionCount;
                         var offscreen=ArrivalPose.FromRect(new Rect(virtualScreen.Left-1200,virtualScreen.Top-1200,100,80));
@@ -117,7 +135,7 @@ internal static class MotionPolishChecks
                 var originPhoto=new Photo { Path=Path.Combine(Settings.Root,"arrival-cancel.png"),Image=bitmap,Origin=new Rect(bounds.Left+150,bounds.Top+700,320,200),ArrivalPending=true,ArrivalStarted=false };
                 store.Items.Clear();store.Items.Add(originPhoto);line.Refresh();line.Reveal(true,4);await Task.Delay(100);
                 var arriving=((Canvas)line.Content).Children.OfType<Canvas>().Single().Children.OfType<Card>().Single(card=>card.Photo==originPhoto);
-                Test("known screenshot is framed at its source before Bezier travel begins",()=>Assert(!SystemParameters.ClientAreaAnimation||arriving.ArrivalFrameBounds!=null&&Near(arriving.ArrivalRenderedBounds!.Value,new Rect(bounds.Left+150,bounds.Top+700,320,200)),"No framed source lead-in"));
+                Test("known screenshot takes off during peg opening",()=>Assert(!SystemParameters.ClientAreaAnimation||arriving.ArrivalRenderedBounds is Rect moving && moving.Top<bounds.Top+700 && arriving.ArrivalFrameBounds==moving,"Capture still waiting for the peg or framed too early"));
                 line.SuspendForGameMode();
                 Test("arrival cancellation retires its native framed surface",()=>Assert(arriving.ArrivalFlightBounds==null&&!app.Windows.OfType<ArrivalFlight>().Any()&&!line.IsVisible,"Cancelled flight remains visible"));
             } catch(Exception error) { log.Add("FAIL harness: "+error); }
@@ -129,5 +147,6 @@ internal static class MotionPolishChecks
     {
         var converted=new FormatConvertedBitmap(source,PixelFormats.Bgra32,null,0);var pixel=new byte[4];converted.CopyPixels(new Int32Rect(x,y,1,1),pixel,4,0);return pixel;
     }
-    static bool Near(Rect first,Rect second)=>Math.Abs(first.X-second.X)<1&&Math.Abs(first.Y-second.Y)<1&&Math.Abs(first.Width-second.Width)<1&&Math.Abs(first.Height-second.Height)<1;
+    static double Error(Rect a,Rect b)=>Math.Max(Math.Max(Math.Abs(a.X-b.X),Math.Abs(a.Y-b.Y)),Math.Max(Math.Abs(a.Width-b.Width),Math.Abs(a.Height-b.Height)));
+    static bool Near(Rect first,Rect second)=>Error(first,second)<1;
 }

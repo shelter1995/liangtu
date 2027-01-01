@@ -4,7 +4,7 @@ namespace Liangtu;
 internal static class AnnotationControls
 {
     public static readonly (string Name,Key Key,string Geometry)[] DrawingTools = {
-        ("矩形",Key.R,"M3,5 L21,5 L21,19 L3,19 Z"),("圆形",Key.O,"M12,3 A9,9 0 1 1 12,21 A9,9 0 1 1 12,3"),
+        ("选择",Key.Q,"@select"),("矩形",Key.R,"M3,5 L21,5 L21,19 L3,19 Z"),("圆形",Key.O,"M12,3 A9,9 0 1 1 12,21 A9,9 0 1 1 12,3"),
         ("直线",Key.L,"M4,20 L20,4"),("箭头",Key.A,"M4,20 L20,4 M9,4 L20,4 L20,15"),("画笔",Key.B,"@pencil"),("荧光笔",Key.H,"@marker"),
         ("文字",Key.T,"M3,5 L21,5 M12,5 L12,21 M7,21 L17,21"),("裁剪",Key.C,"@crop"),("橡皮擦",Key.E,"@eraser"),("平移",Key.V,"@hand")};
     public static bool IsAttributeInput(DependencyObject? source)
@@ -18,21 +18,21 @@ internal static class AnnotationControls
         for(var node=source;node!=null;node=node is Visual?VisualTreeHelper.GetParent(node):null)if(node is System.Windows.Controls.Primitives.RangeBase)return true;
         return false;
     }
-    public static void ToolFace(Control button,StackPanel face,FrameworkElement glyph,TextBlock label,bool command,double width,bool save=false)
+    public static void ToolFace(Control button,StackPanel face,FrameworkElement glyph,TextBlock label,bool command,double width)
     {
         var vertical=Theme.Current.Id=="color-play";var linen=Theme.Current.Id=="linen";var labeled=vertical||linen;
-        button.Width=vertical?(command?43:88):linen?(width>920?52:44):32;button.Height=linen?52:vertical?(command?36:34):32;
-        button.Padding=new Thickness(labeled?3:6);button.Margin=vertical?new Thickness(1):new Thickness(2,0,2,0);
+        // Three 30-DIP cells match one drawing tool and leave room for DPI rounding.
+        button.Width=vertical?(command?28:88):linen?(width>970?52:width>858?44:38):32;button.Height=linen?52:vertical?(command?36:34):32;
+        button.Padding=new Thickness(vertical && command?2:linen && width<=858?1:labeled?3:6);button.Margin=vertical?new Thickness(1):new Thickness(2,0,2,0);
         face.Orientation=vertical?Orientation.Horizontal:Orientation.Vertical;glyph.Width=glyph.Height=labeled?20:18;
         label.Visibility=labeled&&!(vertical&&command)?Visibility.Visible:Visibility.Collapsed;label.Margin=vertical?new Thickness(8,0,0,0):new Thickness(0,3,0,0);label.Width=vertical?42:double.NaN;label.TextAlignment=TextAlignment.Center;
-        if(save){button.SetResourceReference(Control.ForegroundProperty,labeled?"OnAccent":"Ink");button.SetResourceReference(Control.BackgroundProperty,labeled?"Accent":"ToolRestSurface");button.SetResourceReference(Control.BorderBrushProperty,labeled?"Accent":"ToolRestOutline");}
     }
     public static void ToolPanels(Border bar,ScrollViewer scroll,WrapPanel tools,IEnumerable<Border> dividers,FrameworkElement? properties,Border? mat)
     {
         var vertical=Theme.Current.Id=="color-play";var linen=Theme.Current.Id=="linen";
         if(vertical||linen)bar.Margin=vertical?new Thickness(12,0,8,10):new Thickness(12,10,12,3);else bar.SetResourceReference(FrameworkElement.MarginProperty,"ToolbarMargin");
         bar.Width=vertical?124:double.NaN;scroll.VerticalScrollBarVisibility=vertical?ScrollBarVisibility.Auto:ScrollBarVisibility.Disabled;
-        tools.Margin=vertical?new Thickness(5,7,5,7):linen?new Thickness(7,5,7,5):new Thickness(10,8,10,8);tools.Width=vertical?94:double.NaN;
+        tools.Margin=vertical?new Thickness(5,7,5,7):linen?new Thickness(7,5,7,5):new Thickness(8,5,8,5);tools.Width=vertical?94:double.NaN;
         foreach(var divider in dividers){divider.Width=vertical?80:1;divider.Height=vertical?1:20;divider.Margin=vertical?new Thickness(6,7,6,7):new Thickness(6,0,6,0);}
         if(properties!=null){if(vertical||linen)properties.Margin=vertical?new Thickness(12,10,12,8):new Thickness(12,3,12,8);else properties.SetResourceReference(FrameworkElement.MarginProperty,"PropertyMargin");}
         if(mat!=null){mat.Margin=vertical?new Thickness(0,0,12,10):linen?new Thickness(12,0,12,8):new Thickness(0);mat.Padding=new Thickness(vertical||linen?10:0);mat.BorderThickness=new Thickness(vertical||linen?1:0);mat.CornerRadius=new CornerRadius(vertical?14:linen?5:0);}
@@ -46,8 +46,13 @@ internal static class AnnotationControls
     }
     public static RadioButton Swatch(string hex,string group,bool selected)
     {
-        var button=new RadioButton {GroupName=group,Padding=new Thickness(4),Margin=new Thickness(1,0,1,0),VerticalAlignment=VerticalAlignment.Center,IsChecked=selected,
-            Content=new Border{Width=16,Height=16,Background=new SolidColorBrush(AnnotationColors.Parse(hex)),CornerRadius=new CornerRadius(8),BorderBrush=Theme.Outline,BorderThickness=new Thickness(1)}};
+        var color = AnnotationColors.Parse(hex);
+        double brightness = .299 * color.R + .587 * color.G + .114 * color.B;
+        var edge = brightness < 128 ? Color.FromArgb(0x78,255,255,255) : Color.FromArgb(0x66,0,0,0);
+        var button=new RadioButton {GroupName=group,Margin=new Thickness(1,0,1,0),VerticalAlignment=VerticalAlignment.Center,IsChecked=selected,
+            Content=new System.Windows.Shapes.Ellipse { Width=16, Height=16, Fill=new SolidColorBrush(color),
+                Stroke=brightness > 200 ? Theme.Outline : new SolidColorBrush(edge), StrokeThickness=1 }};
+        button.SetResourceReference(FrameworkElement.StyleProperty,"ColorSwatch");
         ToolbarVisual.Hint(button,"颜色 "+hex);return button;
     }
     public static StackPanel Stroke(double initial,Action<double> changed,out Slider slider)
@@ -56,7 +61,19 @@ internal static class AnnotationControls
         row.Children.Add(new TextBlock{Text="笔宽",Foreground=Theme.Muted,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(6,0,4,0)});
         var label=new TextBlock{Text=$"{initial:0} px",Width=42,Foreground=Theme.Muted,VerticalAlignment=VerticalAlignment.Center};
         var value=new Slider{Minimum=1,Maximum=24,Value=initial,TickFrequency=1,IsSnapToTickEnabled=true,Width=104,Margin=new Thickness(8,0,10,0),VerticalAlignment=VerticalAlignment.Center};
-        ToolbarVisual.Hint(value,"笔宽 · 图像像素");value.ValueChanged+=(_,_)=>{label.Text=$"{value.Value:0} px";changed(value.Value);};row.Children.Add(value);row.Children.Add(label);slider=value;return row;
+        var dot = new System.Windows.Shapes.Ellipse { Fill = Theme.Ink, Stroke = Theme.Outline, StrokeThickness = 1,
+            Width = Math.Max(3, initial), Height = Math.Max(3, initial) };
+        ToolbarVisual.Hint(value,"笔宽 · 图像像素");
+        value.ValueChanged += (_,_) => {
+            dot.Width = dot.Height = Math.Max(3, value.Value);
+            label.Text = $"{value.Value:0} px";
+            changed(value.Value);
+        };
+        row.Children.Add(value);
+        row.Children.Add(new Grid { Width = 28, Height = 28, Margin = new Thickness(0,0,4,0), Children = { dot } });
+        row.Children.Add(label);
+        slider = value;
+        return row;
     }
 }
 
@@ -86,7 +103,8 @@ internal sealed class AnnotationTextEditor
         Input.AddHandler(TextCompositionManager.PreviewTextInputUpdateEvent,new TextCompositionEventHandler((_,_)=>Input.SetValue(CompositionActiveProperty,true)),true);
         Input.AddHandler(TextCompositionManager.PreviewTextInputEvent,new TextCompositionEventHandler((_,_)=>Input.SetValue(CompositionActiveProperty,false)),true);
         Frame=new TextSelectionFrame{Child=Input,Background=Brushes.Transparent,BorderThickness=new Thickness(1),Padding=new Thickness(3),UseLayoutRounding=false,SnapsToDevicePixels=false};
-        Handle=new Border{Width=20,Height=22,Background=Theme.ControlSurface,BorderBrush=Theme.Accent,BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(3),Cursor=Cursors.SizeAll,ToolTip="拖动调整文字位置",Child=new TextBlock{Text="✥",Foreground=Theme.Ink,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center}};
+        Handle=new Border{Width=20,Height=22,Background=Theme.ControlSurface,BorderBrush=Theme.Accent,BorderThickness=new Thickness(1),Cursor=Cursors.SizeAll,ToolTip="拖动调整文字位置",Child=new TextBlock{Text="✥",Foreground=Theme.Ink,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center}};
+        Handle.SetResourceReference(Border.CornerRadiusProperty, "ControlRadius");
     }
     public static void Apply(TextSelectionFrame frame,TextBox input,Border handle,TextAnnotation text,double zoom,Size size,bool editing)
     {

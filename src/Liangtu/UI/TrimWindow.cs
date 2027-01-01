@@ -1,4 +1,5 @@
 using System.Threading;
+using System.Windows.Documents;
 namespace Liangtu;
 public sealed partial class TrimWindow : Window
 {
@@ -14,6 +15,11 @@ public sealed partial class TrimWindow : Window
     readonly VideoAnnotationSurface annotations;
     readonly VideoAnnotationTrack elementTrack = new();
     readonly DockPanel workArea = new();
+    readonly Grid saveOverlay = new() { Background = Theme.CanvasSurface, Visibility = Visibility.Collapsed };
+    readonly Border still = new() { Opacity = .48 };
+    readonly ProgressBar progressBar = new() { Minimum = 0, Maximum = 100, Height = 6, Foreground = Theme.Accent,
+        Background = Theme.Token("Selection"), BorderThickness = new Thickness(0), Margin = new Thickness(0, 12, 0, 0) };
+    readonly TextBlock percent = VideoChrome.Label("0%", 14, false);
     CancellationTokenSource? exportCancellation;
     Button cancelButton = null!;
     bool editingRange, invalidStart, invalidEnd;
@@ -23,7 +29,7 @@ public sealed partial class TrimWindow : Window
     internal CancellationToken FrameLoadToken => frameLoadCancellation?.Token ?? default;
     bool missingFfmpeg;
     bool saving, closed, failed, restoringRange, discardConfirmed;
-    (double start, double end)? retryRange;
+    (double start, double end, double position)? retryRange;
     internal VideoTimeline Timeline => timeline;
     internal bool HasPendingSelection => annotations.Elements.Count > 0 || timeline.Range.Start > .000001 || timeline.Range.End < player.Duration - .000001;
     internal bool IsSaving => saving;
@@ -59,7 +65,14 @@ public sealed partial class TrimWindow : Window
             timeline.SetDuration(player.Duration);
             history ??= new VideoEditHistory(new(new(0,player.Duration), Array.Empty<VideoAnnotation>()));
             annotations.SetSize(player.Media.NaturalVideoWidth, player.Media.NaturalVideoHeight);
-            if (retryRange is { } range) { restoringRange = true; timeline.SetEnd(range.end); timeline.SetStart(range.start); restoringRange = false; retryRange = null; }
+            if (retryRange is { } range) {
+                restoringRange = true;
+                timeline.SetEnd(range.end);
+                timeline.SetStart(range.start);
+                player.Seek(timeline.Range.ClampSelection(range.position));
+                restoringRange = false;
+                retryRange = null;
+            }
             annotations.CreationRange = new(timeline.Range.Start,timeline.Range.End); annotations.IsEnabled = true; UpdateFields(); UpdateHistory(); save.IsEnabled = true; UpdateElementTrack(); _ = LoadFrames();
         };
         player.Changed += SyncPlayback;
@@ -75,7 +88,6 @@ public sealed partial class TrimWindow : Window
         elementTrack.EditCompleted += () => { CommitSelection(); UpdateElementTrack(); UpdateFields(); };
         player.Failed += message => { failed = true; status.Text = message; save.IsEnabled = false; timeline.IsEnabled = false; };
         PreviewKeyDown += OnKey;
-        SizeChanged += (_,_) => elementTrack.MaxHeight = ActualHeight < 840 ? 38 : 108;
         Closing += (_, e) => {
             if (saving) { exportCancellation?.Cancel(); e.Cancel = true; return; }
             if (discardConfirmed) return;
@@ -103,15 +115,11 @@ public sealed partial class TrimWindow : Window
     {
         var root = new DockPanel { Background = Theme.WindowSurface }; workArea.Background = Theme.CanvasSurface;
         InstallAnnotationToolbar(root,workArea);
-        if (annotationToolbar.Child is ScrollViewer { Content: Panel tools })
-            foreach (var button in tools.Children.OfType<Button>())
-                if (button.Content is StackPanel face && face.Children.OfType<ToolGlyph>().Any(g => g.Symbol == "@save"))
-                    VideoChrome.Hint(button, EditorSave.Hint);
         var properties = BuildAnnotationProperties(); DockPanel.SetDock(properties,Dock.Top); root.Children.Add(properties);
         var bottom = new StackPanel();
-        var transport = new Grid { Margin = new Thickness(24, 12, 24, 4) };
+        var transport = new Grid { Margin = new Thickness(24, 6, 24, 3) };
         transport.ColumnDefinitions.Add(new ColumnDefinition()); transport.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); transport.ColumnDefinitions.Add(new ColumnDefinition());
-        clock.FontFamily = new FontFamily("Segoe UI"); transport.Children.Add(clock);
+        clock.FontFamily = Theme.Font; VideoChrome.StyleClock(clock); transport.Children.Add(clock);
         var playback = new StackPanel { Orientation = Orientation.Horizontal };
         playback.Children.Add(VideoChrome.Icon("后退 0.1 秒 · ←", VideoChrome.Back, () => player.Seek(timeline.Range.ClampSelection(player.Position - .1)))); playback.Children.Add(play);
         playback.Children.Add(VideoChrome.Icon("前进 0.1 秒 · →", VideoChrome.Forward, () => player.Seek(timeline.Range.ClampSelection(player.Position + .1))));
@@ -119,28 +127,61 @@ public sealed partial class TrimWindow : Window
         kept.HorizontalAlignment = HorizontalAlignment.Right; kept.Foreground = Theme.Accent; Grid.SetColumn(kept, 2); transport.Children.Add(kept); bottom.Children.Add(transport);
         elementTrack.Margin = new Thickness(24,0,24,0); bottom.Children.Add(elementTrack);
         timeline.Margin = new Thickness(24, 0, 24, 0); bottom.Children.Add(timeline);
-        var fields = new Grid { Margin = new Thickness(24, 2, 24, 16) };
-        fields.ColumnDefinitions.Add(new ColumnDefinition()); fields.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var fields = new Grid { Margin = new Thickness(24, 2, 24, 4) };
+        fields.ColumnDefinitions.Add(new ColumnDefinition());
+        fields.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        fields.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        fields.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         var inputs = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        inputs.Children.Add(TimeField("开始", startInput, true)); var arrow = VideoChrome.Label("—"); arrow.Margin = new Thickness(12, 0, 12, 0); inputs.Children.Add(arrow); inputs.Children.Add(TimeField("结束", endInput, false));reset.VerticalAlignment=VerticalAlignment.Bottom;reset.Margin=new Thickness(10,0,0,0);inputs.Children.Add(reset); fields.Children.Add(inputs);
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right }; cancelButton = Theme.Button("取消",() => { if (saving) exportCancellation?.Cancel(); else Close(); }); actions.Children.Add(cancelButton); actions.Children.Add(save);
-        var annotationActions = new StackPanel { VerticalAlignment = VerticalAlignment.Bottom }; annotationActions.Children.Add(elementFields); annotationActions.Children.Add(actions); Grid.SetColumn(annotationActions,1); fields.Children.Add(annotationActions); bottom.Children.Add(fields);
-        status.Margin = new Thickness(24, 0, 24, 12); bottom.Children.Add(status);
-        var footer = VideoChrome.Bar(bottom, true); DockPanel.SetDock(footer, Dock.Bottom); root.Children.Add(footer); annotationMat=Theme.Panel(annotations);annotationMat.Background=Theme.CanvasSurface;workArea.Children.Add(annotationMat); root.Children.Add(workArea); return root;
+        inputs.Children.Add(TimeField("开始", startInput, true));
+        var arrow = VideoChrome.Label("—"); arrow.Margin = new Thickness(8, 0, 8, 0); inputs.Children.Add(arrow);
+        inputs.Children.Add(TimeField("结束", endInput, false));
+        reset.Margin = new Thickness(10,0,0,0); inputs.Children.Add(reset);
+        fields.Children.Add(inputs);
+        fields.Children.Add(elementFields);
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        cancelButton = Theme.Button("取消",() => { if (saving) exportCancellation?.Cancel(); else Close(); });
+        cancelButton.MinWidth = 104;
+        actions.Children.Add(cancelButton); actions.Children.Add(save);
+        Grid.SetColumn(actions,1); fields.Children.Add(actions);
+        bottom.Children.Add(fields);
+        status.Margin = new Thickness(24, 0, 24, 8); bottom.Children.Add(status);
+        root.SizeChanged += (_,_) => {
+            // Reserve the same space for the hidden element fields and the empty track.
+            bool narrow = root.ActualWidth < 960;
+            Grid.SetRow(elementFields, narrow ? 1 : 0);
+            elementFields.HorizontalAlignment = narrow ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+            elementTrack.Height = narrow || root.ActualHeight < 790 ? 38 : 72;
+        };
+        var footer = VideoChrome.Bar(bottom, true); DockPanel.SetDock(footer, Dock.Bottom); root.Children.Add(footer);
+        var stage = new Grid();
+        stage.Children.Add(annotations);
+        var caption = new DockPanel();
+        DockPanel.SetDock(percent, Dock.Right);
+        Typography.SetNumeralAlignment(percent, FontNumeralAlignment.Tabular);
+        caption.Children.Add(percent);
+        caption.Children.Add(VideoChrome.Label("正在保存视频…", 14, false));
+        var panel = new StackPanel { Width = 248 };
+        panel.Children.Add(caption);
+        panel.Children.Add(progressBar);
+        System.Windows.Automation.AutomationProperties.SetName(progressBar, "正在保存视频");
+        saveOverlay.Children.Add(still);
+        saveOverlay.Children.Add(new Border {
+            Background = Theme.ControlSurface, BorderBrush = Theme.Outline, BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(12), Padding = new Thickness(22,18,22,18), Child = panel,
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
+        });
+        stage.Children.Add(saveOverlay);
+        annotationMat = Theme.Panel(stage);
+        annotationMat.Background = Theme.CanvasSurface;
+        workArea.Children.Add(annotationMat); root.Children.Add(workArea); return root;
     }
     UIElement TimeField(string label, TextBox input, bool start)
     {
-        var group = new StackPanel(); var text = VideoChrome.Label(label, 11); text.Margin = new Thickness(0, 0, 0, 5); group.Children.Add(text);
-        input.Text = "00:00.000"; input.Width = 114; input.Padding = new Thickness(10, 6, 10, 6); input.FontFamily = new FontFamily("Segoe UI"); input.TextAlignment = TextAlignment.Center;
-        var box = new FrameworkElementFactory(typeof(Border)); box.Name = "TimeBox"; box.SetValue(Border.CornerRadiusProperty, new CornerRadius(5));
-        box.SetBinding(Border.BackgroundProperty, new System.Windows.Data.Binding("Background") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
-        box.SetBinding(Border.BorderBrushProperty, new System.Windows.Data.Binding("BorderBrush") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
-        box.SetValue(Border.BorderThicknessProperty, new Thickness(1));
-        var host = new FrameworkElementFactory(typeof(ScrollViewer)); host.Name = "PART_ContentHost"; host.SetBinding(MarginProperty, new System.Windows.Data.Binding("Padding") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent }); box.AppendChild(host);
-        var template = new ControlTemplate(typeof(TextBox)) { VisualTree = box };
-        var focus = new Trigger { Property = IsKeyboardFocusWithinProperty, Value = true }; focus.Setters.Add(new Setter(Border.BorderBrushProperty, Theme.Accent, "TimeBox")); template.Triggers.Add(focus);
-        var disabled = new Trigger { Property = IsEnabledProperty, Value = false }; disabled.Setters.Add(new Setter(OpacityProperty, .45)); template.Triggers.Add(disabled);
-        input.Template = template;
+        var group = new StackPanel { Orientation = Orientation.Horizontal };
+        var text = VideoChrome.Label(label); text.Margin = new Thickness(0, 0, 7, 0); group.Children.Add(text);
+        input.Text = "00:00.000";
+        VideoChrome.StyleTimeInput(input);
         VideoChrome.Hint(input, label + "时间 · 分:秒.毫秒 或秒数"); input.IsEnabled = false;
         input.LostKeyboardFocus += (_, _) => CommitTimes(start);
         input.PreviewKeyDown += (_, e) => { if (e.Key == Key.Enter) { CommitTimes(start); e.Handled = true; } };
@@ -160,8 +201,8 @@ public sealed partial class TrimWindow : Window
         var reversed = startValid && endValid && end <= start;
         invalidStart = !startValid || reversed;
         invalidEnd = !endValid || reversed;
-        startInput.BorderBrush = invalidStart ? Brushes.IndianRed : Theme.Outline;
-        endInput.BorderBrush = invalidEnd ? Brushes.IndianRed : Theme.Outline;
+        startInput.BorderBrush = invalidStart ? Theme.Token("DangerInk") : Theme.Outline;
+        endInput.BorderBrush = invalidEnd ? Theme.Token("DangerInk") : Theme.Outline;
         if (!startValid || !endValid || reversed) {
             status.Text = reversed ? "结束时间必须晚于开始时间" :
                 $"请输入有效的{(!startValid ? "开始" : "结束")}时间，例如 00:02.500 或 2.5";
@@ -214,8 +255,12 @@ public sealed partial class TrimWindow : Window
     void SyncPlayback()
     {
         if (closed) return;
-        timeline.SetPosition(player.Position); clock.Text = VideoRange.Format(player.Position) + " / " + VideoRange.Format(player.Duration);
-        annotations.SetPosition(player.Position,player.Playing); elementTrack.SetPosition(player.Position);
+        // CloseMedia reports position zero. Keep all three indicators on the captured frame.
+        if (!saving) {
+            var position = player.Position;
+            timeline.SetPosition(position); clock.Text = VideoRange.Format(position) + " / " + VideoRange.Format(player.Duration);
+            annotations.SetPosition(position,player.Playing); elementTrack.SetPosition(position);
+        }
         var name = player.Playing ? "暂停 · 空格" : "播放选区 · 空格";
         if (!Equals(play.ToolTip, name)) { play.Content = VideoChrome.Glyph(player.Playing ? VideoChrome.Pause : VideoChrome.Play); VideoChrome.Hint(play, name); }
         play.IsEnabled = player.Ready && !saving; startInput.IsEnabled = endInput.IsEnabled = player.Ready && !saving;
@@ -262,6 +307,26 @@ public sealed partial class TrimWindow : Window
     }
     void UpdateElementTrack() => elementTrack.SetElements(annotations.Elements,player.Duration,annotations.SelectedId);
     void Save() => StartSave(false);
+    void ShowSaveOverlay()
+    {
+        // Capture the viewport (including annotations) before CloseMedia clears the decoder.
+        var size = annotations.RenderSize;
+        if (size.Width >= 1 && size.Height >= 1 && player.Media.HasVideo) {
+            try {
+                var scale = Math.Min(1, 1920 / Math.Max(size.Width, size.Height));
+                var frame = new RenderTargetBitmap((int)Math.Ceiling(size.Width * scale),
+                    (int)Math.Ceiling(size.Height * scale), 96 * scale, 96 * scale, PixelFormats.Pbgra32);
+                frame.Render(annotations);
+                frame.Freeze();
+                still.Background = new ImageBrush(frame) { Stretch = Stretch.Uniform };
+            } catch (Exception error) {
+                Settings.Log("Video still: " + error.Message);
+            }
+        }
+        progressBar.Value = 0;
+        percent.Text = "0%";
+        saveOverlay.Visibility = Visibility.Visible;
+    }
     void StartSave(bool saveCopy)
     {
         if (saving || !player.Ready) return;
@@ -277,8 +342,10 @@ public sealed partial class TrimWindow : Window
         var outputPath = decision == SaveTargetDecision.SaveCopy
             ? FileRules.UniquePath(Settings.Inbox, Path.GetFileNameWithoutExtension(photo.Path) + " trimmed" + Path.GetExtension(photo.Path))
             : null;
+        player.Pause();
         saving = true; frameLoadCancellation?.Cancel();
-        annotations.IsEnabled = elementTrack.IsEnabled = timeline.IsEnabled = annotationToolbar.IsEnabled = annotationProperties.IsEnabled = false;
+        ShowSaveOverlay();
+        annotations.IsEnabled = elementFields.IsEnabled = elementTrack.IsEnabled = timeline.IsEnabled = annotationToolbar.IsEnabled = annotationProperties.IsEnabled = false;
         save.IsEnabled = false; UpdateHistory(); player.CloseMedia();
         status.Text = "正在保存视频，请稍候…"; save.Content = "正在保存…"; cancelButton.Content = "取消保存";
         exportCancellation = new CancellationTokenSource();
@@ -289,7 +356,12 @@ public sealed partial class TrimWindow : Window
         await Dispatcher.Yield(DispatcherPriority.Normal);
         try {
             if (outputPath == null) FileVersionStamp.Verify(photo.Path, currentStamp);
-            var progress = new Progress<double>(value => { if (saving) status.Text = $"正在保存视频… {value:P0}"; });
+            var progress = new Progress<double>(value => {
+                if (!saving || cancel.IsCancellationRequested || exportCancellation?.Token != cancel || !double.IsFinite(value)) return;
+                progressBar.Value = Math.Clamp(value * 100, 0, 100);
+                percent.Text = $"{progressBar.Value:0}%";
+                status.Text = $"正在保存视频… {percent.Text}";
+            });
             await VideoAnnotationExporter.Export(photo.Path, new(s,e), annotations.Elements.ToArray(), annotations.PixelWidth,
                 annotations.PixelHeight, cancel, progress, outputPath);
             if (outputPath != null) await app.Store.Add(outputPath);
@@ -300,10 +372,14 @@ public sealed partial class TrimWindow : Window
         catch (Exception ex) {
             saving = false; save.Content = "保存片段"; cancelButton.Content = "取消"; failed = true;
             status.Text = ex is OperationCanceledException ? "已取消保存，原视频和编辑内容已保留。" : "保存失败。" + ex.Message;
-            status.ToolTip = status.Text; retryRange = (s,e);
-            annotations.IsEnabled = elementTrack.IsEnabled = annotationToolbar.IsEnabled = annotationProperties.IsEnabled = true;
+            status.ToolTip = status.Text; retryRange = (s,e,timeline.Position);
+            annotations.IsEnabled = elementFields.IsEnabled = elementTrack.IsEnabled = annotationToolbar.IsEnabled = annotationProperties.IsEnabled = true;
             player.Reopen(photo.Path);
         }
-        finally { exportCancellation?.Dispose(); exportCancellation = null; PendingSaveTask = null; }
+        finally {
+            saveOverlay.Visibility = Visibility.Collapsed;
+            still.Background = null;
+            exportCancellation?.Dispose(); exportCancellation = null; PendingSaveTask = null;
+        }
     }
 }

@@ -13,13 +13,13 @@ internal sealed class VisibleArrivalClock
 }
 internal readonly record struct ArrivalPhase(double PegOffset, double PegOpen, double Picture, bool PictureVisible, bool Finished)
 {
-    public const double Duration = 1.32;
+    public const double Duration = .64;
     public static ArrivalPhase At(double time)
     {
         double Ratio(double from, double duration) => Math.Clamp((time - from) / duration, 0, 1);
-        var peg = -22 * (1 - MotionCurve.Ease(Ratio(0, .18)));
-        var opening = time < 1.12 ? MotionCurve.Ease(Ratio(.08, .16)) : 1 - MotionCurve.Ease(Ratio(1.12, .20));
-        return new(peg, opening, Ratio(.24, .88), time >= .24, time >= Duration);
+        var ready = MotionCurve.Ease(Ratio(0, .14));
+        var opening = time < .48 ? ready : 1 - MotionCurve.Ease(Ratio(.48, Duration - .48));
+        return new(-22 * (1 - ready), opening, Ratio(0, .48), time >= 0, time >= Duration);
     }
     internal static ArrivalPhase PinReturn(double time)
     {

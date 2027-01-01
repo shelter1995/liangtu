@@ -9,7 +9,7 @@ public sealed class BasketWindow : Window
     readonly App app;
     readonly ListBox list = new() { SelectionMode = SelectionMode.Extended, BorderThickness = new Thickness(0) };
     readonly Image preview = new() { Stretch = Stretch.Uniform, Margin = new Thickness(20) };
-    readonly TextBox search = new() { MinWidth = 160, Height = 32, VerticalContentAlignment = VerticalAlignment.Center, Padding = new Thickness(8, 0, 8, 0) };
+    readonly TextBox search = new() { MinWidth = 160, Height = 32, VerticalContentAlignment = VerticalAlignment.Center, Padding = new Thickness(30, 0, 32, 0) };
     readonly TextBlock status = Theme.Text("", 12, Theme.Muted), details = Theme.Text("", 12, Theme.Muted), empty = Theme.Text("", 14, Theme.Muted);
     readonly TextBlock headingTitle = Theme.Heading("图片篮子");
     readonly Button mount, takeDown, delete, pin, copy, save, open;
@@ -43,34 +43,74 @@ public sealed class BasketWindow : Window
         var headingArt=new BasketVisual { Width = 44, Height = 53, Margin = new Thickness(0, -3, 13, 0) }; identity.Children.Add(headingArt); identity.Children.Add(heading); top.Children.Add(identity);
         DockPanel.SetDock(top, Dock.Top); root.Children.Add(top);
         var filters = new DockPanel { Margin = new Thickness(20, 0, 20, 14) };
-        search.ToolTip = "按文件名搜索"; System.Windows.Automation.AutomationProperties.SetName(search, "搜索篮子文件名");
-        var searchField = new StackPanel { Orientation = Orientation.Horizontal };
-        var searchLabel = Theme.Text("搜索文件名", 12, Theme.Muted); searchLabel.VerticalAlignment = VerticalAlignment.Center; searchLabel.Margin = new Thickness(0, 0, 8, 0); searchField.Children.Add(searchLabel); searchField.Children.Add(search);
+        ToolbarVisual.Hint(search, "按文件名搜索");
+        var searchField = new Grid { VerticalAlignment = VerticalAlignment.Center };
+        searchField.Children.Add(search);
+        searchField.Children.Add(new ToolGlyph("M16,16 L22,22 M18,10.5 A7.5,7.5 0 1 1 3,10.5 A7.5,7.5 0 1 1 18,10.5") {
+            Ink = Theme.Muted, Width = 14, Height = 14, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(10,0,0,0)
+        });
+        var searchLabel = Theme.Text("搜索文件名", 12, Theme.Muted);
+        searchLabel.VerticalAlignment = VerticalAlignment.Center;
+        searchLabel.Margin = new Thickness(30,0,32,0);
+        searchLabel.IsHitTestVisible = false;
+        searchField.Children.Add(searchLabel);
+        var clear = Theme.Button("✕", () => { search.Clear(); search.Focus(); });
+        clear.HorizontalAlignment = HorizontalAlignment.Right;
+        clear.VerticalAlignment = VerticalAlignment.Center;
+        clear.Width = clear.Height = 32;
+        clear.Padding = clear.Margin = clear.BorderThickness = new Thickness(0);
+        clear.Visibility = Visibility.Collapsed;
+        clear.SetResourceReference(StyleProperty, "ToolbarButton");
+        ToolbarVisual.Hint(clear, "清空搜索 · Esc");
+        searchField.Children.Add(clear);
+        search.PreviewKeyDown += (_, e) => {
+            if (e.Key != Key.Escape) return;
+            e.Handled = true;
+            if (search.Text.Length > 0) search.Clear();
+            else list.Focus();
+        };
         DockPanel.SetDock(searchField, Dock.Right); filters.Children.Add(searchField);
-        var tabs = new StackPanel { Orientation = Orientation.Horizontal }; tabs.Children.Add(all); tabs.Children.Add(pending); filters.Children.Add(tabs);
+        var tabs = new StackPanel { Orientation = Orientation.Horizontal };
+        foreach (var tab in new[] { all, pending }) {
+            tab.Margin = new Thickness(0);
+            tab.Padding = new Thickness(16,0,16,0);
+            tab.Height = 32;
+            tabs.Children.Add(tab);
+        }
+        var segments = new Border { Child = tabs, HorizontalAlignment = HorizontalAlignment.Left,
+            Background = Theme.ControlSurface, BorderBrush = Theme.Outline, BorderThickness = new Thickness(1), Padding = new Thickness(2) };
+        segments.SetResourceReference(Border.CornerRadiusProperty, "ToolRadius");
+        filters.Children.Add(segments);
         DockPanel.SetDock(filters, Dock.Top); root.Children.Add(filters);
         var footer = new DockPanel { Margin = new Thickness(20, 10, 20, 14) };
         var actions = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
-        delete = Theme.Button("移到回收站", DeleteSelected); actions.Children.Add(delete);
+        delete = Theme.Button("移到回收站", DeleteSelected);
+        delete.Foreground = Theme.Token("DangerInk");
+        footer.Children.Add(delete);
+        status.Margin = new Thickness(14,0,0,0);
         takeDown = Theme.Button("取下所选", () => app.Store.TakeDownRange(Selected())); actions.Children.Add(takeDown);
         mount = Theme.Primary("挂上绳子", async () => await app.ReturnToLineRange(Selected())); actions.Children.Add(mount);
         DockPanel.SetDock(actions, Dock.Right); footer.Children.Add(actions); status.VerticalAlignment = VerticalAlignment.Center; footer.Children.Add(status);
         DockPanel.SetDock(footer, Dock.Bottom); root.Children.Add(footer);
         var split = new Grid(); split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) }); split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         split.RowDefinitions.Add(new RowDefinition { Height=new GridLength(1,GridUnitType.Star) }); split.RowDefinitions.Add(new RowDefinition { Height=GridLength.Auto });
+        RenderOptions.SetBitmapScalingMode(preview, BitmapScalingMode.HighQuality);
         list.Background = Theme.ControlSurface; list.Foreground = Theme.Ink;
         VirtualizingPanel.SetIsVirtualizing(list, true); VirtualizingPanel.SetVirtualizationMode(list, VirtualizationMode.Recycling); ScrollViewer.SetCanContentScroll(list, true);
         var rowTemplate=ItemTemplate(); var tileTemplate=TileTemplate(); list.ItemTemplate = rowTemplate; list.SetValue(ScrollViewer.HorizontalScrollBarVisibilityProperty, ScrollBarVisibility.Disabled);
         var rowStyle = new Style(typeof(ListBoxItem)); rowStyle.Setters.Add(new Setter(HorizontalContentAlignmentProperty, HorizontalAlignment.Stretch)); rowStyle.Setters.Add(new Setter(PaddingProperty, new Thickness(12, 8, 12, 8))); rowStyle.Setters.Add(new Setter(MarginProperty, new Thickness(4, 2, 4, 2))); list.ItemContainerStyle = rowStyle;
+        rowStyle.Setters.Add(new Setter(ForegroundProperty, new DynamicResourceExtension("Ink")));
         rowStyle.Setters.Add(new Setter(Control.TemplateProperty, (ControlTemplate)System.Windows.Markup.XamlReader.Parse("""
             <ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" TargetType="ListBoxItem">
-              <Border x:Name="row" Padding="{TemplateBinding Padding}" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="{DynamicResource ControlRadius}">
-                <ContentPresenter/>
-              </Border>
+              <Grid>
+                <Border x:Name="row" Padding="{TemplateBinding Padding}" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="{DynamicResource ControlRadius}">
+                  <ContentPresenter/>
+                </Border>
+                <Border x:Name="focus" Width="3" HorizontalAlignment="Left" Margin="1,6,0,6" Background="{DynamicResource Accent}" Visibility="Hidden" IsHitTestVisible="False"/>
+              </Grid>
               <ControlTemplate.Triggers>
                 <Trigger Property="IsMouseOver" Value="True">
                   <Setter TargetName="row" Property="Background" Value="{DynamicResource Hover}"/>
-                  <Setter Property="Foreground" Value="{DynamicResource SelectionInk}"/>
                 </Trigger>
                 <Trigger Property="IsSelected" Value="True">
                   <Setter TargetName="row" Property="Background" Value="{DynamicResource Selection}"/>
@@ -78,7 +118,7 @@ public sealed class BasketWindow : Window
                   <Setter Property="Foreground" Value="{DynamicResource SelectionInk}"/>
                 </Trigger>
                 <Trigger Property="IsKeyboardFocused" Value="True">
-                  <Setter TargetName="row" Property="BorderBrush" Value="{DynamicResource Accent}"/>
+                  <Setter TargetName="focus" Property="Visibility" Value="Visible"/>
                 </Trigger>
               </ControlTemplate.Triggers>
             </ControlTemplate>
@@ -87,11 +127,13 @@ public sealed class BasketWindow : Window
         rowStyle.Setters.Add(new EventSetter(UnloadedEvent, new RoutedEventHandler(ThumbnailRowUnloaded)));
         var tileStyle=new Style(typeof(ListBoxItem),rowStyle); tileStyle.Setters.Add(new Setter(PaddingProperty,new Thickness(5))); tileStyle.Setters.Add(new Setter(MarginProperty,new Thickness(5)));
         var left = new Grid(); left.Children.Add(list); empty.HorizontalAlignment = HorizontalAlignment.Center; empty.VerticalAlignment = VerticalAlignment.Center; empty.TextAlignment = TextAlignment.Center; empty.IsHitTestVisible = false; left.Children.Add(empty);
-        var leftPanel = Theme.Panel(left); leftPanel.Margin = new Thickness(16, 0, 8, 0); leftPanel.SetResourceReference(Border.PaddingProperty, "PanelInset"); split.Children.Add(leftPanel);
-        var right = new DockPanel(); var rightPanel = Theme.Panel(right); rightPanel.Margin = new Thickness(8, 0, 20, 0);
+        var leftPanel = Theme.Panel(left); leftPanel.Margin = new Thickness(20, 0, 6, 0); leftPanel.SetResourceReference(Border.PaddingProperty, "PanelInset"); split.Children.Add(leftPanel);
+        var right = new DockPanel(); var rightPanel = Theme.Panel(right); rightPanel.Margin = new Thickness(6, 0, 20, 0);
         details.Margin = new Thickness(18, 12, 18, 12); details.TextWrapping=TextWrapping.Wrap;
         details.SetBinding(ToolTipProperty, new Binding(nameof(TextBlock.Text)) { Source = details });
-        var previewActions = new WrapPanel { Margin = new Thickness(12, 8, 12, 8), HorizontalAlignment = HorizontalAlignment.Center };
+        var previewActions = new Grid();
+        for (int i = 0; i < 4; i++) previewActions.ColumnDefinitions.Add(new ColumnDefinition());
+        for (int i = 0; i < 3; i++) previewActions.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         copy = Theme.Button("复制", async () => await CopyCurrent());
         pin = Theme.Button("钉在桌面", () => { if (Current is Photo p) app.Pin(p); });
         save = Theme.Button("保存副本…", () => { if (Current is Photo p) app.SaveCopy(p, this); });
@@ -102,7 +144,13 @@ public sealed class BasketWindow : Window
         previewContent.RowDefinitions.Add(new RowDefinition()); previewContent.RowDefinitions.Add(new RowDefinition { Height=GridLength.Auto });
         previewContent.Children.Add(preview); previewContent.Children.Add(details); Grid.SetRow(details,1); right.Children.Add(previewContent);
         Grid.SetColumn(rightPanel, 1); split.Children.Add(rightPanel); root.Children.Add(split);
-        search.TextChanged += (_, _) => Refresh(); all.Checked += (_, _) => Refresh(); pending.Checked += (_, _) => Refresh();
+        search.TextChanged += (_, _) => {
+            bool blank = search.Text.Length == 0;
+            clear.Visibility = blank ? Visibility.Collapsed : Visibility.Visible;
+            searchLabel.Visibility = blank ? Visibility.Visible : Visibility.Collapsed;
+            Refresh();
+        };
+        all.Checked += (_, _) => Refresh(); pending.Checked += (_, _) => Refresh();
         list.SelectionChanged += (_, _) => { if (!refreshing) SelectionChanged(); };
         list.MouseDoubleClick += (_, e) => {
             if (e.ChangedButton == MouseButton.Left && ItemAt(e)?.Content is Row row)
@@ -122,9 +170,17 @@ public sealed class BasketWindow : Window
         list.PreviewKeyDown += ListKeyDown;
         KeyDown += (_, e) => { if (e.Key == Key.Escape) Close(); };
         bool? galleryMode=null;
+        (string Theme, bool Compact, bool WideSearch, bool TwoColumns)? layout = null;
         void ApplyThemeLayout()
         {
             var linen=Theme.Current.Id=="linen"; var colorPlay=Theme.Current.Id=="color-play"; var gallery=linen||colorPlay;
+            var compact = colorPlay && (root.ActualHeight > 0 ? root.ActualHeight : Height) < 530;
+            var layoutWidth = root.ActualWidth > 0 ? root.ActualWidth : Width;
+            var wideSearch = gallery && layoutWidth >= 900;
+            var twoColumns = gallery || layoutWidth < 900;
+            var next = (Theme.Current.Id, compact, wideSearch, twoColumns);
+            if (layout == next) return;
+            layout = next;
             if(galleryMode!=gallery) {
                 var selection=Selected();
                 list.ItemsPanel=new ItemsPanelTemplate(new FrameworkElementFactory(gallery?typeof(VirtualizingTilePanel):typeof(VirtualizingStackPanel)));
@@ -134,20 +190,13 @@ public sealed class BasketWindow : Window
             }
             list.Background=gallery?Brushes.Transparent:Theme.ControlSurface;
             subtitle.Visibility=gallery?Visibility.Collapsed:Visibility.Visible;
-            var compact = colorPlay && (root.ActualHeight > 0 ? root.ActualHeight : Height) < 530;
             top.Margin=compact?new Thickness(20,6,20,4):gallery?new Thickness(20,14,20,8):new Thickness(20,20,20,12);
             filters.Margin = new Thickness(20, 0, 20, compact ? 6 : 14);
             footer.Margin = compact ? new Thickness(20, 4, 20, 6) : new Thickness(20, 10, 20, 14);
             headingArt.Width=compact?36:gallery?58:44; headingArt.Height=compact?43:gallery?69:53;
-            var layoutWidth=root.ActualWidth>0?root.ActualWidth:Width;
-            search.Width=gallery?Math.Max(180,Math.Min(360,layoutWidth*.4)):160;
+            search.Width = wideSearch ? 270 : 210;
             search.Height=gallery?36:32; searchLabel.Text=gallery?"搜索图片":"搜索文件名";
             leftPanel.Padding=new Thickness(gallery?7:9);
-            leftPanel.Margin=new Thickness(16,0,8,0);
-            Grid.SetColumn(leftPanel,0); Grid.SetColumnSpan(leftPanel,1);
-            Grid.SetRow(rightPanel,0); Grid.SetColumn(rightPanel,1); Grid.SetColumnSpan(rightPanel,1);
-            rightPanel.Height=double.NaN;
-            rightPanel.Margin=new Thickness(8,0,20,0);
             split.ColumnDefinitions[0].Width=new GridLength(gallery?1.5:1,GridUnitType.Star);
             split.ColumnDefinitions[1].Width=new GridLength(1,GridUnitType.Star);
             preview.Margin=new Thickness(compact?4:gallery?12:20);
@@ -161,21 +210,24 @@ public sealed class BasketWindow : Window
             previewContent.RowDefinitions[0].Height=new GridLength(1,GridUnitType.Star);
             previewContent.RowDefinitions[1].Height=GridLength.Auto;
             Grid.SetColumn(details,0); Grid.SetRow(details,1); details.VerticalAlignment=VerticalAlignment.Top;
-            previewActions.HorizontalAlignment=gallery?HorizontalAlignment.Stretch:HorizontalAlignment.Center;
-            var inspectorWidth=Math.Max(140,rightPanel.ActualWidth>0?rightPanel.ActualWidth-28:(layoutWidth-68)/(colorPlay?2.7:2)-28);
-            foreach(var button in new[]{copy,pin,save,open}) {
-                button.Width=gallery?Math.Max(80,(inspectorWidth-22)/2):double.NaN;
+            previewActions.HorizontalAlignment = twoColumns ? HorizontalAlignment.Stretch : HorizontalAlignment.Center;
+            bool stacked = colorPlay && !compact;
+            int index = 0;
+            foreach (var button in new[] { copy, pin, open, save }) {
+                bool full = stacked && index >= 2;
+                Grid.SetRow(button, full ? index - 1 : twoColumns ? index / 2 : 0);
+                Grid.SetColumn(button, full ? 0 : twoColumns ? index % 2 * 2 : index);
+                Grid.SetColumnSpan(button, full ? 4 : twoColumns ? 2 : 1);
+                index++;
                 button.MinHeight=gallery && !compact?35:32;
                 button.Padding=compact?new Thickness(5,4,5,4):new Thickness(12,7,12,7);
             }
             save.SetResourceReference(BackgroundProperty,gallery?"Accent":"ControlSurface");
             save.SetResourceReference(ForegroundProperty,gallery?"OnAccent":"Ink");
             save.SetResourceReference(BorderBrushProperty,gallery?"Accent":"Outline");
-            if(colorPlay && !compact) open.Width=save.Width=Math.Max(120,inspectorWidth-10);
             previewActions.Margin=new Thickness(12,compact?2:8,12,compact?2:8);
-            InvalidateMeasure();
         }
-        Theme.Changed+=ApplyThemeLayout; root.SizeChanged+=(_,_)=>ApplyThemeLayout(); rightPanel.SizeChanged+=(_,_)=>ApplyThemeLayout();
+        Theme.Changed+=ApplyThemeLayout; root.SizeChanged+=(_,_)=>ApplyThemeLayout();
         app.Store.Changed += StoreChanged;
         app.Store.Copied += OnCopied;
         app.SettingsChanged += SyncSettings;
@@ -195,26 +247,37 @@ public sealed class BasketWindow : Window
         var meta = new FrameworkElementFactory(typeof(TextBlock));
         meta.SetBinding(TextBlock.TextProperty, new Binding("State"));
         meta.SetValue(TextBlock.FontSizeProperty, fontSize);
-        meta.SetValue(MarginProperty, margin);
         var style = new Style(typeof(TextBlock));
         style.Setters.Add(new Setter(TextBlock.ForegroundProperty, new DynamicResourceExtension("Muted")));
-        foreach (var property in new[] { nameof(ListBoxItem.IsSelected), nameof(ListBoxItem.IsMouseOver) })
-        {
-            var trigger = new DataTrigger {
-                Binding = new Binding(property) { RelativeSource = new RelativeSource(RelativeSourceMode.FindAncestor, typeof(ListBoxItem), 1) },
-                Value = true
-            };
-            trigger.Setters.Add(new Setter(TextBlock.ForegroundProperty, new DynamicResourceExtension("SelectionMuted")));
-            style.Triggers.Add(trigger);
-        }
+        var selected = new DataTrigger {
+            Binding = new Binding(nameof(ListBoxItem.IsSelected)) { RelativeSource = new RelativeSource(RelativeSourceMode.FindAncestor, typeof(ListBoxItem), 1) },
+            Value = true
+        };
+        selected.Setters.Add(new Setter(TextBlock.ForegroundProperty, new DynamicResourceExtension("SelectionMuted")));
+        style.Triggers.Add(selected);
         meta.SetValue(StyleProperty, style);
-        return meta;
+
+        var row = new FrameworkElementFactory(typeof(DockPanel));
+        row.SetValue(MarginProperty, margin);
+        var dot = new FrameworkElementFactory(typeof(System.Windows.Shapes.Ellipse));
+        dot.SetValue(WidthProperty, 6d);
+        dot.SetValue(HeightProperty, 6d);
+        dot.SetValue(MarginProperty, new Thickness(0,0,5,0));
+        var dotStyle = new Style(typeof(System.Windows.Shapes.Ellipse));
+        dotStyle.Setters.Add(new Setter(System.Windows.Shapes.Shape.FillProperty, new DynamicResourceExtension("Muted")));
+        var mounted = new DataTrigger { Binding = new Binding(nameof(Row.Mounted)), Value = true };
+        mounted.Setters.Add(new Setter(System.Windows.Shapes.Shape.FillProperty, new DynamicResourceExtension("Accent")));
+        dotStyle.Triggers.Add(mounted);
+        dot.SetValue(StyleProperty, dotStyle);
+        row.AppendChild(dot);
+        row.AppendChild(meta);
+        return row;
     }
     DataTemplate TileTemplate()
     {
         var tile=new FrameworkElementFactory(typeof(StackPanel));
         var frame=new FrameworkElementFactory(typeof(Border)); frame.SetValue(Border.BackgroundProperty,Theme.CanvasSurface); frame.SetValue(Border.BorderBrushProperty,Theme.Outline); frame.SetValue(Border.BorderThicknessProperty,new Thickness(.7)); frame.SetResourceReference(Border.CornerRadiusProperty,"ToolRadius"); frame.SetValue(HeightProperty,96d); frame.SetValue(Border.PaddingProperty,new Thickness(3));
-        var image=new FrameworkElementFactory(typeof(Image)); image.SetBinding(Image.SourceProperty,new Binding("Photo.Image")); image.SetValue(Image.StretchProperty,Stretch.Uniform); frame.AppendChild(image); tile.AppendChild(frame);
+        var image=new FrameworkElementFactory(typeof(Image)); image.SetBinding(Image.SourceProperty,new Binding("Photo.Image")); image.SetValue(Image.StretchProperty,Stretch.Uniform); image.SetValue(RenderOptions.BitmapScalingModeProperty, BitmapScalingMode.HighQuality); frame.AppendChild(image); tile.AppendChild(frame);
         var title=new FrameworkElementFactory(typeof(TextBlock)); title.SetBinding(TextBlock.TextProperty,new Binding("Name")); title.SetValue(TextBlock.TextTrimmingProperty,TextTrimming.CharacterEllipsis); title.SetValue(TextBlock.FontSizeProperty,11d); title.SetValue(MarginProperty,new Thickness(2,5,2,0)); tile.AppendChild(title);
         tile.AppendChild(StateLabel(10, new Thickness(2, 2, 2, 0)));
         return new DataTemplate { VisualTree=tile };
@@ -222,7 +285,7 @@ public sealed class BasketWindow : Window
     DataTemplate ItemTemplate()
     {
         var row = new FrameworkElementFactory(typeof(DockPanel));
-        var thumb = new FrameworkElementFactory(typeof(Image)); thumb.SetValue(WidthProperty, 88d); thumb.SetValue(HeightProperty, 62d); thumb.SetValue(MarginProperty, new Thickness(0, 0, 14, 0)); thumb.SetBinding(Image.SourceProperty, new Binding("Photo.Image")); thumb.SetValue(Image.StretchProperty, Stretch.Uniform); row.AppendChild(thumb);
+        var thumb = new FrameworkElementFactory(typeof(Image)); thumb.SetValue(WidthProperty, 88d); thumb.SetValue(HeightProperty, 62d); thumb.SetValue(MarginProperty, new Thickness(0, 0, 14, 0)); thumb.SetBinding(Image.SourceProperty, new Binding("Photo.Image")); thumb.SetValue(Image.StretchProperty, Stretch.Uniform); thumb.SetValue(RenderOptions.BitmapScalingModeProperty, BitmapScalingMode.HighQuality); row.AppendChild(thumb);
         var labels = new FrameworkElementFactory(typeof(StackPanel)); labels.SetValue(VerticalAlignmentProperty, VerticalAlignment.Center);
         var title = new FrameworkElementFactory(typeof(TextBlock)); title.SetBinding(TextBlock.TextProperty, new Binding("Name")); title.SetValue(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis); title.SetValue(TextBlock.FontSizeProperty, 13d); labels.AppendChild(title);
         labels.AppendChild(StateLabel(11, new Thickness(0, 5, 0, 0))); row.AppendChild(labels);
@@ -232,6 +295,7 @@ public sealed class BasketWindow : Window
     {
         public Photo Photo { get; } = photo;
         public string Name { get; } = Path.GetFileName(photo.Path);
+        public bool Mounted => mounted;
         public string State => (mounted ? "已挂上" : "待挂") + (Photo.Video ? " · 视频" : " · 图片");
         public event PropertyChangedEventHandler? PropertyChanged;
         public void SetMounted(bool value)
@@ -239,6 +303,7 @@ public sealed class BasketWindow : Window
             if (mounted == value) return;
             mounted = value;
             PropertyChanged?.Invoke(this, new(nameof(State)));
+            PropertyChanged?.Invoke(this, new(nameof(Mounted)));
         }
     }
     void ThumbnailRowLoaded(object sender, RoutedEventArgs e)

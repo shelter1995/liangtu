@@ -11,7 +11,21 @@ public sealed partial class EditorWindow : Window
     readonly Canvas canvas = new() { Background = Brushes.Transparent, ClipToBounds = true };
     readonly Image image = new();
     readonly EditorViewport viewport;
-    readonly TextBlock status = new(), dimensions = new(), zoomLabel = new();
+    sealed class StatusLabel : TextBlock
+    {
+        static StatusLabel()
+        {
+            TextProperty.OverrideMetadata(typeof(StatusLabel), new FrameworkPropertyMetadata(
+                (source, _) => ((StatusLabel)source).Foreground = Theme.Muted));
+        }
+        public void Error(string message)
+        {
+            Text = message;
+            Foreground = Theme.Token("DangerInk");
+        }
+    }
+    readonly StatusLabel status = new();
+    readonly TextBlock dimensions = new(), zoomLabel = new();
     readonly Dictionary<Key, RadioButton> toolKeys = new();
     Button undoButton = null!, redoButton = null!;
     string tool = "画笔";
@@ -121,18 +135,21 @@ public sealed partial class EditorWindow : Window
     {
         if (draggingWidth) return;
         if (Drawing) { CancelStroke(); return; }
+        CancelCrop();
         CommitText();
         if (history.Undo()) { Restore(); status.Text = "已撤销"; }
     }
     internal void Redo()
     {
+        if (tool == "裁剪" && Drawing) { CancelCrop(); return; }
         if (Drawing || draggingWidth) return;
+        CancelCrop();
         CommitText();
         if (history.Redo()) { Restore(); status.Text = "已重做"; }
     }
     internal void Rotate()
     {
-        CancelStroke(); CommitText();
+        CancelCrop(); CancelStroke(); CommitText();
         var rotated = new TransformedBitmap(history.Current.Image, new RotateTransform(90)); rotated.Freeze();
         var baseline = new TransformedBitmap(history.Current.Baseline, new RotateTransform(90)); baseline.Freeze();
         for (int i = 0; i < texts.Count; i++) texts[i] = texts[i].Rotate(canvas.Height);
@@ -146,7 +163,11 @@ public sealed partial class EditorWindow : Window
         lastPointer = point;
         var p = Bounded(point);
         CommitText(); editingText = null;
-        if (!drawThrough && tool is not ("橡皮擦" or "裁剪")) {
+        if (tool == "裁剪") {
+            if (HasSelection) { selectedText = selectedShape = null; RebuildTextViews(); }
+            BeginCrop(point); return;
+        }
+        if (!drawThrough && tool != "橡皮擦") {
             if (TryBeginTransform(point)) return;
             BeginSelection(p);
             if (HasSelection) {
@@ -174,8 +195,7 @@ public sealed partial class EditorWindow : Window
         else
         {
             active = tool switch { "直线" or "箭头" => new System.Windows.Shapes.Path(), "圆形" => new Ellipse(), _ => new Rectangle() };
-            active.Stroke = tool == "裁剪" ? Brushes.White : new SolidColorBrush(color); active.StrokeThickness = brushWidth; active.Fill = Brushes.Transparent;
-            if (tool == "裁剪") active.StrokeDashArray = new DoubleCollection { 4, 3 };
+            active.Stroke = new SolidColorBrush(color); active.StrokeThickness = brushWidth; active.Fill = Brushes.Transparent;
         }
         canvas.Children.Add(active);
     }
@@ -183,6 +203,7 @@ public sealed partial class EditorWindow : Window
     {
         lastPointer = point;
         var q = Bounded(point);
+        if (tool == "裁剪" && start is Point anchor) { MoveCrop(anchor, q); return; }
         if (selectionStart != null) { DragSelection(point, constrain); return; }
         if (eraser != null) { eraser.Erase(eraseLast, q, brushWidth * 5); EraseObjects(eraseLast, q); eraseLast = q; return; }
         if (start is not Point p || active == null) return;
@@ -215,20 +236,10 @@ public sealed partial class EditorWindow : Window
         if (!Drawing) return;
         MoveStroke(point, constrain);
         if (selectionStart != null) { EndSelection(); return; }
-        if (tool == "裁剪" && start is Point p)
-        {
-            if (active != null) canvas.Children.Remove(active);
-            var rect = Rect.Intersect(new Rect(p, Bounded(point)), new Rect(0, 0, canvas.Width, canvas.Height));
+        if (tool == "裁剪") {
             ClearGesture();
-            if (!rect.IsEmpty && rect.Width >= 3 && rect.Height >= 3) {
-                var area = new Int32Rect((int)rect.X, (int)rect.Y, (int)rect.Width, (int)rect.Height);
-                var cropped = new CroppedBitmap(history.Current.Image, area); cropped.Freeze();
-                var baseline = new CroppedBitmap(history.Current.Baseline, area); baseline.Freeze();
-                for (int i = 0; i < texts.Count; i++) texts[i] = texts[i].Crop(area.X, area.Y);
-                for (int i = 0; i < shapes.Count; i++) shapes[i] = shapes[i].Crop(new Rect(area.X, area.Y, area.Width, area.Height));
-                shapes.RemoveAll(s => s.Bounds.IsEmpty);
-                Commit(cropped, baseline);
-            } else Restore();
+            if (HasPendingCrop) status.Text = "拖动边角调整 · 框内移动 · Enter 确认 · Esc 取消";
+            UpdateSelectionView();
         }
         else if (active is Rectangle or Ellipse && (active.Width < .5 || active.Height < .5)) { ClearGesture(); Restore(); }
         else if (active is System.Windows.Shapes.Path path && (path.Data == null || path.Data.IsEmpty())) { ClearGesture(); Restore(); }
@@ -244,11 +255,20 @@ public sealed partial class EditorWindow : Window
     void CancelStroke()
     {
         if (!Drawing) return;
+        if (tool == "裁剪") { CancelCrop(); return; }
         ClearGesture(); if (Mouse.Captured == canvas) canvas.ReleaseMouseCapture(); Restore();
     }
     void OnKey(object sender, KeyEventArgs e)
     {
+        if (saving) return;
         if(AnnotationTextEditor.HasComposition(e.OriginalSource as DependencyObject))return;
+        if (tool == "裁剪" && (HasPendingCrop || Drawing) && e.Key is Key.Enter or Key.Escape) {
+            if (e.Key == Key.Escape) CancelCrop(); else ConfirmCrop();
+            e.Handled = true; return;
+        }
+        if (e.Key == Key.C && Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift)) {
+            CopyResult(); e.Handled = true; return;
+        }
         if (EditorSave.IsShortcut(e)) {
             StartSave(Keyboard.Modifiers.HasFlag(ModifierKeys.Shift)); e.Handled = true; return;
         }
@@ -269,11 +289,11 @@ public sealed partial class EditorWindow : Window
         var mods = Keyboard.Modifiers;
         if (e.Key == Key.Z && mods == ModifierKeys.Control) Undo();
         else if (e.Key == Key.Y && mods == ModifierKeys.Control || e.Key == Key.Z && mods == (ModifierKeys.Control | ModifierKeys.Shift)) Redo();
+        else if (e.Key == Key.Escape && e.IsRepeat) { e.Handled = true; return; }
         else if (e.Key == Key.Escape) { if (Drawing) CancelStroke(); else if (HasSelection) ClearSelection(); else Close(); }
         else if (e.Key == Key.Delete && HasSelection && !Drawing) DeleteSelection();
         else if (e.Key == Key.Space && mods == ModifierKeys.None) viewport.SpaceHeld = true;
         else if (Drawing) return;
-        else if (e.Key == Key.Q && mods == ModifierKeys.None) SelectTool("选择");
         else if (e.Key == Key.C && mods == ModifierKeys.Control) CopySelection();
         else if (e.Key == Key.V && mods == ModifierKeys.Control) PasteSelection();
         else if (e.Key == Key.D && mods == ModifierKeys.Control && HasSelection) DuplicateSelection();
@@ -293,35 +313,65 @@ public sealed partial class EditorWindow : Window
         else return;
         e.Handled = true;
     }
+    internal Action<DataObject> PublishResult { get; set; } = data => Clipboard.SetDataObject(data, true);
+    void CopyResult()
+    {
+        if (saving || Drawing) return;
+        try {
+            CommitText();
+            var bitmap = Flatten();
+            var data = new DataObject();
+            data.SetImage(bitmap);
+            data.SetData("Liangtu.Internal", true);
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(bitmap));
+            using var png = new MemoryStream();
+            encoder.Save(png);
+            data.SetData("PNG", new MemoryStream(png.ToArray(), false));
+            PublishResult(data);
+            status.Text = "已复制编辑结果";
+        } catch (Exception ex) { status.Error("复制失败 · " + ex.Message); }
+    }
     void Save() => StartSave(false);
     void StartSave(bool saveCopy)
     {
         if (saving) return;
-        CancelStroke(); CommitText();
+        CancelCrop(); CancelStroke(); CommitText();
         if (!saveCopy && !IsDirty) { Close(); return; }
         var currentStamp = FileVersionStamp.Capture(photo.Path);
         var decision = saveCopy || needsSeparateEdit ? SaveTargetDecision.SaveCopy
             : EditorSave.ChooseTarget(this, photo, sourceStamp != null && currentStamp != sourceStamp, ConfirmSaveTarget);
         if (decision == SaveTargetDecision.Cancel) return;
-        saving = true; IsEnabled = false;
+        SetSaving(true);
         PendingSaveTask = SaveAsync(decision == SaveTargetDecision.SaveCopy, currentStamp);
+    }
+    void SetSaving(bool busy)
+    {
+        saving = busy;
+        toolBar.IsEnabled = propertyBar.IsEnabled = viewport.IsEnabled = !busy;
+        saveProgress.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
+        if (busy) status.Text = "正在保存…";
     }
     async Task SaveAsync(bool copy, FileVersionStamp? currentStamp)
     {
         // Let the original Closing event return before a successful save closes the window.
-        await Dispatcher.Yield(DispatcherPriority.Normal);
+        await Dispatcher.Yield(DispatcherPriority.Background);
         try {
             var bitmap = Flatten();
             if (copy) {
                 var target = FileRules.UniquePath(Settings.Inbox, System.IO.Path.GetFileNameWithoutExtension(photo.Path) + " edited.png");
-                MediaTools.SavePng(bitmap, target, overwrite: false);
+                await Task.Run(() => MediaTools.SavePng(bitmap, target, overwrite: false));
                 await app.Store.Add(target);
             } else {
-                MediaTools.SavePng(bitmap, photo.Path, overwrite: currentStamp != null, expected: currentStamp);
+                await Task.Run(() => MediaTools.SavePng(bitmap, photo.Path, overwrite: currentStamp != null, expected: currentStamp));
                 await app.Store.Reload(photo);
             }
             history.MarkSaved(); saving = false; Close();
-        } catch (Exception e) { MessageBox.Show(this, "保存失败。\n" + e.Message, "晾图"); }
-        finally { saving = false; IsEnabled = true; PendingSaveTask = null; }
+        } catch (Exception e) {
+            SetSaving(false);
+            status.Error("保存失败 · " + e.Message);
+            MessageBox.Show(this, "保存失败。\n" + e.Message, "晾图");
+        }
+        finally { PendingSaveTask = null; }
     }
 }

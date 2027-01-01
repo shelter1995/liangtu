@@ -48,11 +48,14 @@ internal static class MotionPerformanceChecks
                 var surface = ((Canvas)line.Content).Children.OfType<Canvas>().Single();
                 var card = surface.Children.OfType<Card>().Single();
                 var flights = new List<Rect>(); var rendered = new List<Rect>(); var frameTimes = new List<double>();
+                var basketArt = (BasketVisual)surface.Children.OfType<Button>().Single().Content;
+                var background = new List<(double sway,int updates,bool throttled)>();
                 System.Windows.Interop.RenderMode? flightMode = null;
                 var watch = Stopwatch.StartNew(); double last = 0;
                 EventHandler sampling = (_, _) => {
                     var now = watch.Elapsed.TotalMilliseconds; if (last > 0) frameTimes.Add(now - last); last = now;
                     if (card.ArrivalFlightBounds is Rect r) {
+                        background.Add((basketArt.Sway,line.NativeGlassUpdateCount,line.HasActiveFlight && line.ActiveTransferCount == 0));
                         flights.Add(r); rendered.Add(card.ArrivalRenderedBounds!.Value);
                         if (flightMode == null && app.Windows.OfType<ArrivalFlight>().FirstOrDefault(w => w.IsVisible) is ArrivalFlight flight)
                             flightMode = System.Windows.Interop.HwndSource.FromHwnd(new System.Windows.Interop.WindowInteropHelper(flight).Handle).CompositionTarget.RenderMode;
@@ -61,6 +64,35 @@ internal static class MotionPerformanceChecks
                 CompositionTarget.Rendering += sampling;
                 await Task.Delay(2100);
                 CompositionTarget.Rendering -= sampling;
+                Test("arrival pauses basket sway and native glass independently of transfer count", () => {
+                    if (!SystemParameters.ClientAreaAnimation) return;
+                    Assert(background.Count > 1 && background.All(s => s.throttled && s == background[0]) && !line.HasActiveFlight,
+                        "Background changed during arrival or throttling did not retire");
+                });
+                Test("4K capture changes sampling only during flight and retains one drawing and HWND", () => {
+                    var pixels = BitmapSource.Create(3840,2160,96,96,PixelFormats.Bgr32,null,new byte[3840*2160*4],3840*4);
+                    pixels.Freeze();
+                    var source = new Rect(screen.Left,screen.Top,3840,2160);
+                    var target = card.ImageScreenPose();
+                    var flight = new ArrivalFlight(pixels,line,source,target,card.ImageSize,card.FrameVariant);
+                    try {
+                        for (int i=0; i<=120; i++) {
+                            var p = i/120d;
+                            flight.Present(ArrivalPose.Travel(source,target,p),card.ImageSize,p);
+                            if (i == 0) {
+                                flight.UpdateLayout();
+                                var frame = flight.RenderedFrameBounds;
+                                var delta = Math.Max((frame.TopLeft-source.TopLeft).Length,(frame.BottomRight-source.BottomRight).Length);
+                                log.Add($"MEASURE 4K takeoff frame corner error={delta:G6}px");
+                                Assert(delta < 1e-6 && frame == flight.RenderedScreenBounds, "4K takeoff enlarged the capture");
+                            }
+                            var mode = i is 0 or 120 ? BitmapScalingMode.HighQuality : BitmapScalingMode.Linear;
+                            Assert(flight.ScalingMode == mode, $"Unexpected scaling mode at {p}");
+                        }
+                        log.Add($"MEASURE 4K HighQuality -> Linear -> HighQuality, builds={flight.ArtworkBuildCount}, expansions={flight.SurfaceExpansionCount}");
+                        Assert(flight.ArtworkBuildCount == 1 && flight.SurfaceExpansionCount == 0,"4K flight rebuilt artwork or expanded its surface");
+                    } finally { flight.Close(); }
+                });
                 Test("large animated flight keeps the default acceleration preference", () => Assert(!SystemParameters.ClientAreaAnimation || flightMode == System.Windows.Interop.RenderMode.Default, "Animated desktop canvas was forced into software rendering"));
                 foreach (var pair in flights.Zip(rendered).Where(p => (p.First.TopLeft - p.Second.TopLeft).Length >= 1 || (p.First.BottomRight - p.Second.BottomRight).Length >= 1).Take(3)) log.Add($"MEASURE flight expected={pair.First} actual={pair.Second}");
                 Test("hidden-to-visible capture flies from actual physical screen region", () => {

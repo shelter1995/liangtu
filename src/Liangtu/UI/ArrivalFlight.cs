@@ -21,6 +21,9 @@ internal sealed class ArrivalFlight : Window
         get { var rect=picture.TransformToAncestor(this).TransformBounds(picture.CurrentFrameBounds);return new MatrixTransform(ArrivalPose.WindowToScreen(this)).TransformBounds(rect); }
     }
     internal FrameAppearanceState? Appearance => picture.Appearance;
+    internal BitmapScalingMode ScalingMode => picture.ScalingMode;
+    internal double MatOpacity => picture.MatOpacity;
+    internal double EdgeOpacity => picture.EdgeOpacity;
     internal void UpdatePinAppearance(PinAppearance pin)=>picture.UpdatePin(pin);
     internal int ArtworkBuildCount=>picture.DrawingBuildCount;
     internal int SurfaceExpansionCount { get; private set; }
@@ -44,21 +47,26 @@ internal sealed class ArrivalFlight : Window
         dc.DrawRectangle(brush,null,rect);
     }
     public ArrivalFlight(BitmapSource bitmap, LineWindow owner, Rect from, ArrivalPose to, Size imageSize, int variant)
-        : this(bitmap,owner,ArrivalPose.FromRect(from),to,imageSize,variant) { }
+        : this(bitmap,owner,ArrivalPose.FromRect(from),to,imageSize,variant,fromPin:true) { }
     internal ArrivalFlight(BitmapSource bitmap, LineWindow owner, ArrivalPose from, ArrivalPose to, Size imageSize, int variant,PinAppearance? pin=null,bool fromPin=false)
     {
         picture=new ArrivalPhotoVisual(bitmap,variant) { RenderTransform=placement };picture.Configure(Theme.Current,imageSize);
-        if(pin!=null) { var line=fromPin?to:from;picture.SetMorph(new FrameMorph(pin,fromPin,line.XAxis.Length/imageSize.Width,line.YAxis.Length/imageSize.Height)); }
+        var line = fromPin ? to : from;
+        var morph = new FrameMorph(pin,fromPin,line.XAxis.Length/imageSize.Width,line.YAxis.Length/imageSize.Height);
+        picture.SetMorph(morph);
         picture.SetPose(from,0);
         // Expansion and Bezier lift can put the upper edge above both endpoints.
         // Bound the swept frame once, avoiding a costly layered HWND resize.
         var envelope = Rect.Empty;
         for (int step = 0; step <= 16; step++) {
             double progress = step / 16d;
-            var pose = ArrivalPose.Travel(from,to,progress);
+            var pose = ArrivalPose.Travel(from,to,progress,capture:pin == null && fromPin);
             envelope.Union(Rect.Transform(picture.FrameAt(pose,progress),pose.Map(picture.ImageBounds)));
         }
-        var margin=24+8*Math.Max(from.XAxis.Length/imageSize.Width,from.YAxis.Length/imageSize.Height);envelope.Inflate(margin,margin);
+        var margin = 24 + (pin == null && fromPin
+            ? 11 * Math.Max(morph.LineScaleX,morph.LineScaleY)
+            : 8 * Math.Max(from.XAxis.Length/imageSize.Width,from.YAxis.Length/imageSize.Height));
+        envelope.Inflate(margin,margin);
         desktop = ClipSurface(envelope,virtualDesktop);
         var dpi = Native.Dpi(System.Windows.Forms.Screen.FromRectangle(desktop));
         Width = desktop.Width / dpi; Height = desktop.Height / dpi;

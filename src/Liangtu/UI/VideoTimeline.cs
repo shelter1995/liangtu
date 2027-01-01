@@ -7,12 +7,17 @@ namespace Liangtu;
 
 public sealed class VideoTimeline : Canvas
 {
+    readonly Border hoverLine = new() { Width = 3, Height = 54, Background = Brushes.White, BorderBrush = Brushes.Black,
+        BorderThickness = new Thickness(1,0,1,0), IsHitTestVisible = false, Visibility = Visibility.Hidden };
+    readonly TextBlock hoverText = new() { Foreground = Theme.Token("OnAccent"), FontSize = 12, FontWeight = FontWeights.SemiBold };
+    readonly Border bubble = new() { Background = Theme.Accent, CornerRadius = new CornerRadius(6), Padding = new Thickness(8,3,8,3),
+        IsHitTestVisible = false, Visibility = Visibility.Hidden };
     readonly TimelineThumb left, right, cursor;
     IReadOnlyList<BitmapSource> frames = Array.Empty<BitmapSource>();
     VideoRange range = new(0);
     double position;
     DrawingGroup? background;
-    readonly Brush ink = Theme.Ink, muted = Theme.Muted, surface = Theme.ControlSurface, shade = new SolidColorBrush(Color.FromArgb(175, 20, 22, 27));
+    readonly Brush muted = Theme.Muted, surface = Theme.ControlSurface, shade = new SolidColorBrush(Color.FromArgb(115, 20, 22, 27));
     readonly Pen outline = new(Theme.Outline, 1), accent = new(Theme.Accent, 2);
     readonly Typeface typeface = new(Theme.Font, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
     public bool Selection { get; }
@@ -27,31 +32,45 @@ public sealed class VideoTimeline : Canvas
     double Time(double x) => Math.Clamp((x - Inset) / TrackWidth, 0, 1) * range.Duration;
     public VideoTimeline(bool selection)
     {
-        Selection = selection; Height = selection ? 108 : 32; Background = Brushes.Transparent; ClipToBounds = true;
+        Selection = selection; Height = selection ? 102 : 32; Background = Brushes.Transparent; ClipToBounds = true;
         left = MakeThumb("裁剪起点", true, () => range.Start, value => SetStart(value));
         right = MakeThumb("裁剪终点", true, () => range.End, value => SetEnd(value));
+        right.LayoutTransform = new ScaleTransform(-1,1);
         cursor = MakeThumb("播放位置", false, () => position, Seek);
         Children.Add(left); Children.Add(right); Children.Add(cursor);
         left.Visibility = right.Visibility = selection ? Visibility.Visible : Visibility.Collapsed;
-        SizeChanged += (_, _) => { background = null; Refresh(); }; IsEnabled = false;
+        if (selection) {
+            bubble.Child = hoverText;
+            Children.Add(hoverLine); Children.Add(bubble);
+            SetTop(hoverLine, 15); SetTop(bubble, 39);
+            PreviewMouseMove += (_,e) => {
+                var p = e.GetPosition(this);
+                if (Mouse.Captured != null || range.Duration <= 0 || p.Y < 15 || p.Y > 69 || p.X < Inset || p.X > ActualWidth-Inset) {
+                    HideHover(); return;
+                }
+                hoverText.Text = VideoRange.Format(Time(p.X));
+                bubble.Measure(new Size(double.PositiveInfinity,double.PositiveInfinity));
+                var w = bubble.DesiredSize.Width;
+                SetLeft(bubble, p.X+w+8 < ActualWidth ? p.X+8 : Math.Max(0,p.X-w-8));
+                SetLeft(hoverLine,p.X - hoverLine.Width / 2);
+                bubble.Visibility = hoverLine.Visibility = Visibility.Visible;
+            };
+            MouseLeave += (_,_) => HideHover();
+            PreviewMouseDown += (_,_) => HideHover();
+        }
+        SizeChanged += (_, _) => { HideHover(); background = null; Refresh(); }; IsEnabled = false;
         MouseLeftButtonDown += (_, e) => { if (e.Handled || range.Duration <= 0) return; cursor.Focus(); Seek(Time(e.GetPosition(this).X)); e.Handled = true; };
     }
+    void HideHover() => bubble.Visibility = hoverLine.Visibility = Visibility.Hidden;
     TimelineThumb MakeThumb(string name, bool handle, Func<double> get, Action<double> set)
     {
-        var thumb = new TimelineThumb(get, set, () => range.Duration) { Width = handle ? 16 : 18, Height = Selection ? 60 : 28, Cursor = Cursors.SizeWE, Focusable = true, Foreground = Theme.Ink };
-        VideoChrome.Hint(thumb, name + " · ← / → 微调 · Shift 加速");
-        var border = new FrameworkElementFactory(typeof(Border));
-        border.Name = "Grip";
-        border.SetValue(Border.BackgroundProperty, handle ? Theme.Accent : Theme.Ink);
-        border.SetValue(Border.CornerRadiusProperty, new CornerRadius(handle ? 4 : Selection ? 1 : 7));
-        border.SetValue(Border.BorderBrushProperty, Theme.ControlSurface);
-        border.SetValue(Border.BorderThicknessProperty, new Thickness(handle ? 1 : 0));
-        if (!handle) { border.SetValue(FrameworkElement.WidthProperty, Selection ? 2.0 : 12.0); border.SetValue(FrameworkElement.HeightProperty, Selection ? 60.0 : 12.0); border.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Center); border.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center); }
-        else { var grip = new FrameworkElementFactory(typeof(TextBlock)); grip.SetValue(TextBlock.TextProperty, "Ⅱ"); grip.SetValue(TextBlock.FontSizeProperty, 12.0); grip.SetValue(TextBlock.ForegroundProperty, Theme.Token("OnAccent")); grip.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center); grip.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Center); border.AppendChild(grip); }
-        var template = new ControlTemplate(typeof(Thumb)) { VisualTree = border };
-        var hover = new Trigger { Property = IsMouseOverProperty, Value = true }; hover.Setters.Add(new Setter(OpacityProperty, .78, "Grip")); template.Triggers.Add(hover);
-        var focus = new Trigger { Property = IsKeyboardFocusedProperty, Value = true }; focus.Setters.Add(new Setter(Border.BorderBrushProperty, Theme.Ink, "Grip")); focus.Setters.Add(new Setter(Border.BorderThicknessProperty, new Thickness(2), "Grip")); template.Triggers.Add(focus);
-        thumb.Template = template; thumb.RenderTransform = new TranslateTransform();
+        var thumb = new TimelineThumb(get, set, () => range.Duration) {
+            Width = 30, Height = Selection ? handle ? 58 : 70 : 28,
+            Cursor = Cursors.SizeWE, Focusable = true, Foreground = Theme.Ink
+        };
+        VideoChrome.Hint(thumb, name + (Selection ? " · ← / → 微调 · Shift 加速" : " · ← / → 1 秒 · Shift 微调 0.1 秒"));
+        thumb.SetResourceReference(Control.TemplateProperty, handle ? "TrimGrip" : Selection ? "FilmPlayhead" : "SeekDot");
+        thumb.RenderTransform = new TranslateTransform();
         double grabOffset = 0;
         thumb.DragStarted += (_, _) => { thumb.Focus(); grabOffset = Mouse.GetPosition(this).X - X(get()); ScrubStarted?.Invoke(); set(get()); };
         // Mouse coordinates stay relative to the fixed track, even before WPF
@@ -59,7 +78,7 @@ public sealed class VideoTimeline : Canvas
         thumb.DragDelta += (_, _) => set(Time(Mouse.GetPosition(this).X - grabOffset));
         thumb.DragCompleted += (_, _) => ScrubCompleted?.Invoke();
         thumb.PreviewKeyDown += (_, e) => {
-            var step = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) ? 1 : .1;
+            var step = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) == Selection ? 1 : .1;
             if (e.Key == Key.Left) set(get() - step); else if (e.Key == Key.Right) set(get() + step);
             else if (e.Key == Key.Home) set(0); else if (e.Key == Key.End) set(range.Duration); else return;
             e.Handled = true;
@@ -80,9 +99,11 @@ public sealed class VideoTimeline : Canvas
     void Seek(double value) { SetPosition(Selection ? range.ClampSelection(value) : value); SeekRequested?.Invoke(position); }
     void Refresh()
     {
-        ((TranslateTransform)left.RenderTransform).X = X(range.Start) - left.Width; SetTop(left, 12);
-        ((TranslateTransform)right.RenderTransform).X = X(range.End); SetTop(right, 12);
-        ((TranslateTransform)cursor.RenderTransform).X = X(position) - cursor.Width / 2; SetTop(cursor, Selection ? 6 : 2);
+        ((TranslateTransform)left.RenderTransform).X = X(range.Start) - Inset; SetTop(left, 13);
+        ((TranslateTransform)right.RenderTransform).X = X(range.End) - (right.Width - Inset); SetTop(right, 13);
+        ((TranslateTransform)cursor.RenderTransform).X = X(position) - cursor.Width / 2; SetTop(cursor, 2);
+        // At a cut, leave the visible grips reachable under the playhead's transparent wings.
+        if (Selection) cursor.HitBounds = new Rect(X(range.Start) - X(position) + cursor.Width / 2, 0, X(range.End) - X(range.Start), cursor.Height);
         InvalidateVisual();
     }
     protected override void OnRender(DrawingContext dc)
@@ -98,7 +119,8 @@ public sealed class VideoTimeline : Canvas
         dc.DrawDrawing(background);
         dc.DrawRectangle(shade, null, new Rect(Inset, 16, Math.Max(0, X(range.Start) - Inset), 52));
         dc.DrawRectangle(shade, null, new Rect(X(range.End), 16, Math.Max(0, ActualWidth - Inset - X(range.End)), 52));
-        dc.DrawRectangle(null, accent, new Rect(X(range.Start), 15, Math.Max(0, X(range.End) - X(range.Start)), 54));
+        dc.DrawRectangle(Theme.Accent, null, new Rect(X(range.Start), 13, X(range.End)-X(range.Start), 3));
+        dc.DrawRectangle(Theme.Accent, null, new Rect(X(range.Start), 68, X(range.End)-X(range.Start), 3));
     }
     protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi) { base.OnDpiChanged(oldDpi, newDpi); background = null; InvalidateVisual(); }
     void DrawBackground(DrawingContext dc)
@@ -123,7 +145,7 @@ public sealed class VideoTimeline : Canvas
             var x = Inset + TrackWidth * i / 4;
             dc.DrawLine(outline, new Point(x, 77), new Point(x, 82));
             var label = new FormattedText(VideoRange.Format(range.Duration * i / 4).Split('.')[0], CultureInfo.InvariantCulture, FlowDirection.LeftToRight, typeface, 11, muted, VisualTreeHelper.GetDpi(this).PixelsPerDip);
-            dc.DrawText(label, new Point(Math.Clamp(x - label.Width / 2, 0, Math.Max(0, ActualWidth - label.Width)), 86));
+            dc.DrawText(label, new Point(Math.Clamp(x - label.Width / 2, 0, Math.Max(0, ActualWidth - label.Width)), 84));
         }
     }
 }
@@ -133,6 +155,22 @@ internal sealed class TimelineThumb : Thumb
     internal readonly Func<double> Read, Limit;
     internal readonly Action<double> Write;
     public TimelineThumb(Func<double> read, Action<double> write, Func<double> limit) { Read = read; Write = write; Limit = limit; }
+    internal Rect? HitBounds { get; set; }
+    public override void OnApplyTemplate()
+    {
+        base.OnApplyTemplate();
+        if (VisualChildrenCount == 0) return;
+        // Keep the shared templates at their authored size inside the wider thumb.
+        if (GetVisualChild(0) is Border grip) grip.Margin = new Thickness(2, 0, 12, 0);
+        else if (GetVisualChild(0) is Grid head) head.Width = 18;
+    }
+    protected override void OnRender(DrawingContext dc)
+    {
+        base.OnRender(dc);
+        dc.DrawRectangle(Brushes.Transparent, null, new Rect(RenderSize));
+    }
+    protected override HitTestResult? HitTestCore(PointHitTestParameters hit) =>
+        HitBounds is Rect bounds && !bounds.Contains(hit.HitPoint) ? null : base.HitTestCore(hit);
     protected override AutomationPeer OnCreateAutomationPeer() => new TimelineThumbPeer(this);
 }
 internal sealed class TimelineThumbPeer : FrameworkElementAutomationPeer, IRangeValueProvider

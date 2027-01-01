@@ -4,20 +4,8 @@ namespace Liangtu;
 
 internal static class UiChecks
 {
-    public static void Run(App app, Action<string, Action> test)
+    internal static BitmapSource SampleImage()
     {
-        var output = Path.Combine(Settings.Root, "ui"); Directory.CreateDirectory(output);
-        test("native menu retains Unicode, checked and disabled commands", () => {
-            var model = new ContextMenu();
-            model.Items.Add(new MenuItem { Header = "系统截图", IsCheckable = true, IsChecked = true });
-            model.Items.Add(new MenuItem { Header = "不可用", IsEnabled = false });
-            var commands = new Dictionary<uint, MenuItem>();
-            var handle = NativeMenu.Build(model.Items, commands);
-            try {
-                var text = new System.Text.StringBuilder(100); GetMenuString(handle, 0, text, 100, 0x400);
-                if (text.ToString() != "系统截图" || (GetMenuState(handle, 0, 0x400) & 8) == 0 || (GetMenuState(handle, 1, 0x400) & 3) == 0) throw new Exception("Native menu state lost");
-            } finally { NativeMenu.DestroyMenu(handle); }
-        });
         var fixture = new DrawingVisual();
         using (var dc = fixture.RenderOpen()) {
             dc.DrawRectangle(Theme.Brush("#F0F2F7"), null, new Rect(0, 0, 960, 600));
@@ -33,6 +21,24 @@ internal static class UiChecks
             Text("界面预览用示例图片", 52, 560, 13, Theme.Brush("#657085"));
         }
         var bitmap = new RenderTargetBitmap(960, 600, 96, 96, PixelFormats.Pbgra32); bitmap.Render(fixture); bitmap.Freeze();
+        return bitmap;
+    }
+
+    public static void Run(App app, Action<string, Action> test)
+    {
+        var output = Path.Combine(Settings.Root, "ui"); Directory.CreateDirectory(output);
+        test("native menu retains Unicode, checked and disabled commands", () => {
+            var model = new ContextMenu();
+            model.Items.Add(new MenuItem { Header = "系统截图", IsCheckable = true, IsChecked = true });
+            model.Items.Add(new MenuItem { Header = "不可用", IsEnabled = false });
+            var commands = new Dictionary<uint, MenuItem>();
+            var handle = NativeMenu.Build(model.Items, commands);
+            try {
+                var text = new System.Text.StringBuilder(100); GetMenuString(handle, 0, text, 100, 0x400);
+                if (text.ToString() != "系统截图" || (GetMenuState(handle, 0, 0x400) & 8) == 0 || (GetMenuState(handle, 1, 0x400) & 3) == 0) throw new Exception("Native menu state lost");
+            } finally { NativeMenu.DestroyMenu(handle); }
+        });
+        var bitmap = SampleImage();
         var path = Path.Combine(output, "sample.png"); MediaTools.SavePng(bitmap, path);
         var photo = new Photo { Path = path, Image = bitmap };
         const System.Reflection.BindingFlags fields = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;

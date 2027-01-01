@@ -51,7 +51,7 @@ public sealed partial class EditorWindow
             if (updatingTextProperties) return;
             if (double.TryParse(fontSizeChoice.Text, NumberStyles.Float, CultureInfo.CurrentCulture, out var size) && double.IsFinite(size) && size >= 6 && size <= 512)
                 ChangeTextStyle(textFont, size, color, textBold, textItalic);
-            else { fontSizeChoice.Text = textSize.ToString(CultureInfo.InvariantCulture); status.Text = "字号请输入 6–512 之间的数字"; }
+            else { fontSizeChoice.Text = textSize.ToString(CultureInfo.InvariantCulture); status.Error("字号请输入 6–512 之间的数字"); }
         }
         fontSizeChoice.SelectionChanged += (_, _) => {
             if (!updatingTextProperties && fontSizeChoice.SelectedItem is string value && double.TryParse(value, out var size)) ChangeTextStyle(textFont, size, color, textBold, textItalic);
@@ -82,6 +82,7 @@ public sealed partial class EditorWindow
     internal void ChangeTextStyle(string font, double size, Color ink, bool bold, bool italic)
     {
         if (updatingTextProperties || !double.IsFinite(size)) return;
+        if (status.Foreground == Theme.Token("DangerInk")) status.Text = "文字 · 调整字体、字号和颜色";
         CommitText();
         textFont = ValidFont(font); textSize = Math.Clamp(size, 6, 512); color = ink; textBold = bold; textItalic = italic;
         int index = texts.FindIndex(t => t.Id == selectedText);

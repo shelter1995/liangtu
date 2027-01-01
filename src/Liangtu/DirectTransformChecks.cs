@@ -32,11 +32,11 @@ internal static class DirectTransformChecks
                 editor.Undo(); Assert(editor.Shapes.Single() == original, "One undo must restore complete drag");
             } finally { Clean(editor); }
         });
-        test("selection tool is absent from toolbar", () => {
+        test("toolbar exposes the selection tool with its Q shortcut", () => {
             var editor = new EditorWindow(app, photo);
             try {
                 var root = (FrameworkElement)editor.Content; root.Measure(new Size(900, 640)); root.Arrange(new Rect(0, 0, 900, 640));
-                Assert(!TextChecks.Descendants(root).OfType<RadioButton>().Any(b => ((string?)b.ToolTip)?.StartsWith("选择 ·") == true), "Redundant selection toolbar button remains");
+                Assert(TextChecks.Descendants(root).OfType<RadioButton>().Count(b => Equals(b.ToolTip, "选择 · Q")) == 1, "Expected one selection toolbar button");
             } finally { Clean(editor); }
         });
         test("drag selected frame interior moves the object and Escape cancels", () => {
@@ -167,6 +167,7 @@ internal static class DirectTransformChecks
                 editor.SelectTool("直线"); editor.BeginStroke(new Point(20, 160)); editor.EndStroke(new Point(400, 160));
                 editor.SelectTool("橡皮擦"); editor.BeginStroke(new Point(210, 160)); editor.EndStroke(new Point(210, 160));
                 editor.SelectTool("裁剪"); editor.BeginStroke(new Point(80, 80)); editor.EndStroke(new Point(500, 360));
+                editor.ConfirmCrop();
                 editor.SelectTool("画笔"); editor.BeginStroke(new Point(50, 80)); editor.EndStroke(new Point(50, 80));
                 var original = editor.Shapes.Single(); var before = Pixels(editor.Flatten());
                 var origin = Center(Handle(editor, "BottomRight")); editor.BeginStroke(origin); editor.EndStroke(origin + new Vector(40, 20), true);
@@ -194,8 +195,7 @@ internal static class DirectTransformChecks
                 editor.BeginStroke(new Point(116, 156)); editor.EndStroke(new Point(116, 156));
                 editor.CopySelection();
                 Assert(TextChecks.Descendants((DependencyObject)editor.Content).OfType<TextBlock>().Any(t => t.Text.Contains("本编辑窗口粘贴")), "Copy status must explain local clipboard");
-                var canvas = TextChecks.Descendants((DependencyObject)editor.Content).OfType<Canvas>().Single(c => Name(c) == "图片标注画布");
-                var menu = canvas.ContextMenu!; menu.RaiseEvent(new RoutedEventArgs(ContextMenu.OpenedEvent));
+                var menu = editor.CreateObjectMenu();
                 var paste = menu.Items.OfType<MenuItem>().Single(i => (string)i.Header == "粘贴标注");
                 Assert(paste.IsEnabled, "Object context paste must be enabled after local copy"); paste.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
                 Assert(editor.Shapes.Count == 3, "Internal clipboard paste must still create another editable object");

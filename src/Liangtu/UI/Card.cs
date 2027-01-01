@@ -350,25 +350,21 @@ public sealed class Card : Canvas
                 if (phase.PictureVisible) Photo.ArrivalStarted = true;
                 pegArrival.Y = phase.PegOffset;
                 pegFront.BeginAnimation(ClothesPegVisual.OpeningProperty, null); pegFront.Opening = phase.PegOpen;
-                frame.Opacity = phase.PictureVisible ? 1 : 0;
-                var destination = new Rect((250 - CardWidth) / 2, 14, CardWidth, CardHeight);
-                Rect source;
                 if (arrivalOrigin is Rect origin)
                 {
                     // Source and endpoint both stay in physical desktop pixels.
                     // The flight has no ancestor reveal/tilt transform to distort it.
                     flightScale.ScaleX = flightScale.ScaleY = 1; fall.X = fall.Y = 0;
                     rotate.Angle = Photo.Tilt;
-                    var target = ImageScreenPose();
+                    var target = ImageScreenPose(ignoreReveal: !quickReturn && phase.Picture < 1);
                     frame.Opacity = phase.Picture >= 1 ? 1 : 0;
                     if (phase.Picture < 1 && app.Line.CanAnimateTransfer && !retiringArrivalFlight) {
                         arrivalFlight ??= new ArrivalFlight(returnAppearance?.Image??Photo.Image, app.Line, ArrivalPose.FromRect(origin), target, image.RenderSize, frameVariant,returnAppearance,fromPin:true);
                         arrivalFlight.Prepare();
                     }
                     if (phase.Picture < 1 && app.Line.CanAnimateTransfer && !retiringArrivalFlight) {
-                        // The themed frame appears around the unchanged capture
-                        // first; Picture stays zero while the peg opens, then flies.
-                        arrivalFlight!.Present(ArrivalPose.Travel(origin, target, phase.Picture),image.RenderSize,phase.Picture);
+                        var pose = ArrivalPose.Travel(ArrivalPose.FromRect(origin), target, phase.Picture, capture: !quickReturn);
+                        arrivalFlight!.Present(pose,image.RenderSize,phase.Picture);
                         if(arrivalFlight.HasPresented)Photo.ArrivalStarted=true;
                     } else if (phase.Picture >= 1 && arrivalFlight!=null) {
                         arrivalFlight.Present(target,image.RenderSize,1);
@@ -378,12 +374,15 @@ public sealed class Card : Canvas
                             if(++arrivalLandingFrames>=3) CancelArrivalFlight();
                         }
                     }
-                    source = destination;
                 }
-                else source = new Rect(destination.X, destination.Y + 105, destination.Width * .86, destination.Height * .86);
-                var rect = MediaTransferVisual.Travel(source, destination, phase.Picture);
-                flightScale.ScaleX = rect.Width / CardWidth; flightScale.ScaleY = rect.Height / CardHeight;
-                fall.X = rect.X + rect.Width / 2 - 125; fall.Y = rect.Y - 14;
+                else {
+                    frame.Opacity = phase.PictureVisible ? 1 : 0;
+                    var destination = new Rect((250 - CardWidth) / 2, 14, CardWidth, CardHeight);
+                    var source = new Rect(destination.X, destination.Y + 105, destination.Width * .86, destination.Height * .86);
+                    var rect = MediaTransferVisual.Travel(source, destination, phase.Picture);
+                    flightScale.ScaleX = rect.Width / CardWidth; flightScale.ScaleY = rect.Height / CardHeight;
+                    fall.X = rect.X + rect.Width / 2 - 125; fall.Y = rect.Y - 14;
+                }
                 IsHitTestVisible = false;
                 if (phase.Finished) { FinishArrival(); Nudge(1.8); VisualState(); }
             }
@@ -449,14 +448,17 @@ public sealed class Card : Canvas
         try { retired.Close(); }
         finally { retiringArrivalFlight=false; }
     }
+    internal bool HasActiveFlight => arrivalFlight != null;
     internal Rect? ArrivalFlightBounds => arrivalFlight is { IsVisible: true, HasPresented: true } ? arrivalFlight.PhysicalBounds : null;
     internal Rect? ArrivalRenderedBounds => arrivalFlight is { IsVisible: true, HasPresented: true } ? arrivalFlight.RenderedScreenBounds : null;
     internal Rect? ArrivalFrameBounds => arrivalFlight is { IsVisible: true, HasPresented: true } ? arrivalFlight.RenderedFrameBounds : null;
     internal void DrawArrivalSnapshot(DrawingContext dc, Window target) => arrivalFlight?.DrawSnapshot(dc,target);
-    internal ArrivalPose ImageScreenPose()
+    internal ArrivalPose ImageScreenPose(bool ignoreReveal = false)
     {
         var transform=image.TransformToAncestor(app.Line);
         var screen=ArrivalPose.WindowToScreen(app.Line);
+        // During parallel takeoff the sliding shelf can still be above the monitor.
+        if (ignoreReveal) screen.TranslatePrepend(0, -app.Line.RevealOffset);
         var top=screen.Transform(transform.Transform(new Point()));
         var x=screen.Transform(transform.Transform(new Point(image.ActualWidth,0)));
         var y=screen.Transform(transform.Transform(new Point(0,image.ActualHeight)));

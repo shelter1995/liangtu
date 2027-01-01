@@ -19,15 +19,33 @@ internal static class VideoParityChecks
                 void Press(UIElement target, Key key) => target.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,
                     PresentationSource.FromVisual(window)!, Environment.TickCount, key) { RoutedEvent = Keyboard.PreviewKeyDownEvent });
                 await Test("common toolbar controls match image editor across all themes",async()=>{
-                    var path=Path.Combine(Settings.Inbox,"reference.png");MediaTools.SavePng(MediaTools.VideoPlaceholder(),path);var reference=new EditorWindow(app,new Photo{Path=path}){Width=1120,Height=820};reference.Show();
+                    var path=Path.Combine(Settings.Inbox,"reference.png");MediaTools.SavePng(UiChecks.SampleImage(),path);var reference=new EditorWindow(app,new Photo{Path=path}){Width=1120,Height=820};reference.Show();
                     try{foreach(var theme in ThemeProfiles.All.Select(p => p.Id)){
                         Theme.Select(theme);await Task.Delay(50);window.UpdateLayout();reference.UpdateLayout();
-                        foreach(var name in new[]{"矩形","圆形","直线","箭头","画笔","文字","平移"}){
+                        foreach(var name in new[]{"选择","矩形","圆形","直线","箭头","画笔","荧光笔","文字","平移"}){
                             var imageButton=Children<RadioButton>(reference).Single(x=>(x.ToolTip as string)?.StartsWith(name+" ·")==true);var videoButton=Children<RadioButton>(window).Single(x=>(x.ToolTip as string)?.StartsWith(name+" ·")==true);
                             Assert(imageButton.Width==videoButton.Width&&imageButton.Height==videoButton.Height&&imageButton.Padding==videoButton.Padding&&imageButton.Margin==videoButton.Margin,$"{theme}/{name}: toolbar metrics differ");
                         }
+                        Assert(Children<Button>(window).Count(b => Equals(b.ToolTip,EditorSave.Hint)) == 1, "Duplicate video save action");
                         var root=(FrameworkElement)window.Content;var image=new RenderTargetBitmap((int)root.ActualWidth,(int)root.ActualHeight,96,96,PixelFormats.Pbgra32);image.Render(root);MediaTools.SavePng(image,Path.Combine(Settings.Root,"video-"+theme+".png"));
                         root=(FrameworkElement)reference.Content;image=new RenderTargetBitmap((int)root.ActualWidth,(int)root.ActualHeight,96,96,PixelFormats.Pbgra32);image.Render(root);MediaTools.SavePng(image,Path.Combine(Settings.Root,"image-"+theme+".png"));
+                        if (theme == "sky") {
+                            reference.SelectTool("裁剪"); reference.BeginStroke(new(26,86)); reference.EndStroke(new(934,538));
+                            reference.UpdateLayout();
+                            var crop = new RenderTargetBitmap((int)root.ActualWidth,(int)root.ActualHeight,96,96,PixelFormats.Pbgra32);
+                            crop.Render(root); MediaTools.SavePng(crop,Path.Combine(Settings.Root,"editor-crop-sky.png"));
+                            reference.CancelCrop(); reference.SelectTool("画笔");
+                        }
+                        foreach (var editor in new Window[] { reference,window }) {
+                            double normal = editor.Width;
+                            editor.Width = 760; editor.UpdateLayout();
+                            foreach (var button in Children<RadioButton>(editor).Where(b => b.GroupName is "Tools" or "VideoAnnotationTools")) {
+                                var bounds = button.TransformToAncestor(editor).TransformBounds(new Rect(button.RenderSize));
+                                Assert(bounds.Left >= 0 && bounds.Right <= editor.ActualWidth + 1 && bounds.Height > 0,
+                                    $"{theme}/{button.ToolTip}: compact toolbar clipped");
+                            }
+                            editor.Width = normal; editor.UpdateLayout();
+                        }
                     }}finally{reference.CloseWithoutPrompt();}
                 });
                 await Test("video attributes offer image palette and continuous pen widths",()=> {
@@ -87,7 +105,8 @@ internal static class VideoParityChecks
                 await Test("Q selection mode can switch back to the already used brush",()=>{
                     var brush=Children<RadioButton>(window).Single(x=>(x.ToolTip as string)?.StartsWith("画笔 ·")==true);brush.IsChecked=true;
                     brush.Focus(); Press(brush, Key.Q);
-                    Assert(surface.Tool == "选择", "Focused radio button swallowed selection shortcut");
+                    var select = Children<RadioButton>(window).Single(x => Equals(x.ToolTip,"选择 · Q"));
+                    Assert(surface.Tool == "选择" && select.IsChecked == true && brush.IsChecked == false, "Focused radio button swallowed selection shortcut");
                     Press(brush, Key.B);
                     Assert(surface.Tool=="画笔"&&brush.IsChecked==true,"Brush stayed in hidden selection mode");return Task.CompletedTask;
                 });
@@ -152,6 +171,11 @@ internal static class VideoParityChecks
                         void Same(string step){var current=Bounds();Assert((baseline.TopLeft-current.TopLeft).Length<.5&&Math.Abs(baseline.Width-current.Width)<.5&&Math.Abs(baseline.Height-current.Height)<.5,$"{theme}/{step}: preview moved {baseline} -> {current}");}
                         var text=surface.AddText(new(100,100),"文字标注");await Task.Delay(50);window.UpdateLayout();Same("first object");
                         surface.SelectTool("文字");surface.Select(text.Id);await Task.Delay(50);window.UpdateLayout();Same("text properties");
+                        if (theme == "sky") {
+                            var root = (FrameworkElement)window.Content;
+                            var frame = new RenderTargetBitmap((int)root.ActualWidth,(int)root.ActualHeight,96,96,PixelFormats.Pbgra32);
+                            frame.Render(root); MediaTools.SavePng(frame,Path.Combine(Settings.Root,"video-annotation-sky.png"));
+                        }
                         for(int i=0;i<4;i++){var id=Guid.NewGuid();surface.Add(new(id,new(0,3),"矩形",Shape:new(id,new RectangleGeometry(new Rect(20+i*30,20,30,30)),Colors.Red,4,1,false)));}await Task.Delay(50);window.UpdateLayout();Same("overlapping rows");
                         foreach(var item in surface.Elements.ToArray()){surface.Select(item.Id);surface.DeleteSelected();}await Task.Delay(50);window.UpdateLayout();Same("last object deleted");
                     }

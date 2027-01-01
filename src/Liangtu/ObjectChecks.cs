@@ -91,6 +91,7 @@ internal static class ObjectChecks
             try {
                 editor.SelectTool("直线"); editor.BeginStroke(new Point(20, 120)); editor.EndStroke(new Point(350, 120));
                 editor.SelectTool("裁剪"); editor.BeginStroke(new Point(80, 60)); editor.EndStroke(new Point(400, 300));
+                editor.ConfirmCrop();
                 Assert(editor.Shapes.Count == 1 && editor.Shapes[0].Bounds.Left >= -.001, "Crop must discard invisible portion");
                 editor.Rotate(); var expected = Pixels(editor.Flatten());
                 Assert(editor.Shapes.Count == 1 && editor.Shapes[0].Hit(new Point(180, 100), 2), "Rotated shape remains selectable");

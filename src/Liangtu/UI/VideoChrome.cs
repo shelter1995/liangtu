@@ -1,6 +1,5 @@
 using System.Windows.Automation;
-using System.Windows.Shapes;
-using System.Windows.Data;
+using System.Windows.Documents;
 namespace Liangtu;
 
 internal static class VideoChrome
@@ -21,7 +20,20 @@ internal static class VideoChrome
     {
         return ToolbarVisual.Button(name, geometry, action);
     }
+    public static void StyleTimeInput(TextBox input)
+    {
+        input.FontFamily = Theme.Font;
+        input.Width = 100; input.Height = 32;
+        input.Padding = new Thickness(2,0,2,0);
+        input.VerticalContentAlignment = VerticalAlignment.Center;
+        input.TextAlignment = TextAlignment.Center;
+    }
     public static Border Divider() => ToolbarVisual.Divider();
+    public static void StyleClock(TextBlock clock)
+    {
+        clock.MinWidth = 148;
+        Typography.SetNumeralAlignment(clock, FontNumeralAlignment.Tabular);
+    }
     public static Border Bar(UIElement content, bool bottom = false) => new() { Background = Theme.ControlSurface, BorderBrush = Theme.Outline, BorderThickness = new Thickness(0, bottom ? 1 : 0, 0, bottom ? 0 : 1), Child = content };
     public static TextBlock Label(string text, double size = 12, bool muted = true) => new() { Text = text, FontSize = size, Foreground = muted ? Theme.Muted : Theme.Ink, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
     public static void Window(Window w)

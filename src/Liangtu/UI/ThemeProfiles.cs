@@ -83,11 +83,18 @@ public static class ThemeProfiles
         if (1.05 / light >= 4.5) return "#FFFFFF";
         return light / (Luminance(window) + .05) >= 4.5 ? window : "#000000";
     }
+    static string HoverColor(string control, string selection)
+    {
+        var a = (Color)ColorConverter.ConvertFromString(control);
+        var b = (Color)ColorConverter.ConvertFromString(selection);
+        static int Mix(byte x, byte y) => (55 * x + 45 * y + 50) / 100;
+        return $"#{Mix(a.R,b.R):X2}{Mix(a.G,b.G):X2}{Mix(a.B,b.B):X2}";
+    }
     static IReadOnlyDictionary<string, string> Palette(string window, string control, string ink, string muted, string accent, string outline, string selection, string canvas,
         string selectionInk, string selectionMuted, string dangerInk,
         string rope, string pegFace, string pegEdge, string pegBack, string pegHighlight, string basketFill, string basketEdge, string basketTrim, string basketInside, string strap, string weave, string basketHighlight, string frameFill, string frameEdge, string actionFill)
         => new Dictionary<string, string> {
-            ["WindowSurface"]=window,["ControlSurface"]=control,["Ink"]=ink,["Muted"]=muted,["Accent"]=accent,["Outline"]=outline,["Selection"]=selection,["Hover"]=selection,["CanvasSurface"]=canvas,
+            ["WindowSurface"]=window,["ControlSurface"]=control,["Ink"]=ink,["Muted"]=muted,["Accent"]=accent,["Outline"]=outline,["Selection"]=selection,["Hover"]=HoverColor(control, selection),["CanvasSurface"]=canvas,
             ["Rope"]=rope,["PegFace"]=pegFace,["PegEdge"]=pegEdge,["PegBack"]=pegBack,["PegSide"]=pegEdge,["PegHighlight"]=pegHighlight,
             ["BasketFill"]=basketFill,["BasketEdge"]=basketEdge,["BasketTrim"]=basketTrim,["BasketInside"]=basketInside,["BasketStrap"]=strap,["BasketWeave"]=weave,["BasketHighlight"]=basketHighlight,
             ["FrameFill"]=frameFill,["FrameEdge"]=frameEdge,["ActionFill"]=actionFill,["ActionInk"]=ink,["Surface"]=control,

@@ -88,7 +88,7 @@ public sealed class GlassBackdrop : IDisposable
         }
         // A frozen region would leave a glass silhouette at the departed card.
         // Hide once, then rebuild from the current shelf on the first idle frame.
-        if (owner is LineWindow { ActiveTransferCount: > 0 }) { Hide(); return; }
+        if (owner is LineWindow { HasActiveFlight: true }) { Hide(); return; }
         Native.GetWindowRect(ownerHandle, out var bounds);
         var shapes = shapeBuffer; shapes.Clear();
         foreach (var g in GlassBorder.In(owner))

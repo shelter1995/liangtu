@@ -65,6 +65,7 @@ internal static class TextChecks
                 Assert(before.SequenceEqual(Pixels(editor.Flatten())), "View changed exported text");
                 editor.SelectTool("矩形"); Assert(before.SequenceEqual(Pixels(editor.Flatten())), "Selected frame or caret leaked into export");
                 editor.SelectTool("裁剪"); editor.BeginStroke(new Point(50, 60)); editor.EndStroke(new Point(600, 400));
+                editor.ConfirmCrop();
                 Assert(editor.Texts.Single().X == 70 && editor.Texts.Single().Y == 100, "Crop coordinates");
                 editor.Rotate(); var text = editor.Texts.Single();
                 Assert(text.X == 240 && text.Y == 70 && text.Angle == 90, "Rotate coordinates");
@@ -133,6 +134,7 @@ internal static class TextChecks
             try {
                 editor.SelectTool("文字"); editor.BeginStroke(new Point(80, 20)); Input(editor).Text = "第一行\n第二行\n第三行"; editor.CommitText();
                 editor.SelectTool("裁剪"); editor.BeginStroke(new Point(20, 70)); editor.EndStroke(new Point(600, 400));
+                editor.ConfirmCrop();
                 editor.SelectTool("文字"); editor.SelectText(editor.Texts.Single().Id);
                 var handle = Descendants(editor.Content as DependencyObject).OfType<Border>().Single(b => (string?)b.ToolTip == "拖动调整文字位置");
                 Assert(Canvas.GetTop(handle) >= 0 && Canvas.GetLeft(handle) >= 0, "Move handle is clipped outside image");

@@ -4,6 +4,7 @@ public sealed partial class App
 {
     BasketWindow? basket;
     readonly Dictionary<string, PinnedImageWindow> pins = new(StringComparer.OrdinalIgnoreCase);
+    readonly HashSet<PinnedImageWindow> hiddenPinsForEdit = new();
     readonly HashSet<Photo> manualMounts = new();
     internal int PinCount => pins.Count;
     public void ShowBasket()
@@ -143,8 +144,32 @@ public sealed partial class App
         }
         catch (Exception e) { MessageBox.Show("保存副本失败：" + e.Message, "晾图"); }
     }
+    internal void SuspendPinForEdit(Photo photo, Window editor)
+    {
+        if (!pins.TryGetValue(photo.Path, out var pin) || pin.Returning) return;
+        if (!hiddenPinsForEdit.Add(pin)) return;
+        pin.Hide();
+        void Restore(object? sender, EventArgs e)
+        {
+            editor.Closed -= Restore;
+            pin.Closed -= Cleanup;
+            if (!hiddenPinsForEdit.Remove(pin)) return;
+            if (!exiting && !Settings.GameDoNotDisturb && pins.ContainsValue(pin))
+                pin.Show();
+        }
+        void Cleanup(object? sender, EventArgs e)
+        {
+            editor.Closed -= Restore;
+            pin.Closed -= Cleanup;
+            hiddenPinsForEdit.Remove(pin);
+        }
+        editor.Closed += Restore;
+        pin.Closed += Cleanup;
+    }
     void UpdatePinVisibility()
     {
-        foreach (var window in pins.Values.ToArray()) { if (Settings.GameDoNotDisturb) window.Hide(); else window.Show(); }
+        foreach (var window in pins.Values.ToArray())
+            if (Settings.GameDoNotDisturb || hiddenPinsForEdit.Contains(window)) window.Hide();
+            else window.Show();
     }
 }

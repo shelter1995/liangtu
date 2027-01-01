@@ -14,14 +14,26 @@ internal sealed class MediaTransferVisual : FrameworkElement
     internal Rect CurrentBounds => Travel(from, to, Progress);
     public MediaTransferVisual(BitmapSource bitmap, Rect from, Rect to, bool intoBasket, double lip)
     { this.bitmap = bitmap; this.from = from; this.to = to; this.intoBasket = intoBasket; this.lip = lip; IsHitTestVisible = false; }
-    internal static Rect Travel(Rect from, Rect to, double progress)
+    internal static Rect Travel(Rect from, Rect to, double progress) =>
+        TravelAt(from, to, MotionCurve.Ease(progress), capture: false);
+
+    internal static Rect TravelAt(Rect from, Rect to, double t, bool capture)
     {
-        if (progress <= 0) return from;
-        if (progress >= 1) return to;
-        var t = MotionCurve.Ease(progress);
+        if (t <= 0) return from;
+        if (t >= 1) return to;
         var a = new Point(from.X + from.Width / 2, from.Y + from.Height / 2); var d = new Point(to.X + to.Width / 2, to.Y + to.Height / 2);
         var dx = d.X - a.X; var lift = Math.Min(100, 35 + Math.Abs(dx) * .07);
-        var point = MotionCurve.Bezier(a, new Point(a.X + dx * .3, a.Y - lift), new Point(d.X - dx * .18, d.Y - lift * .7), d, t);
+        var b = new Point(a.X + dx * .3, a.Y - lift);
+        var c = new Point(d.X - dx * .18, d.Y - lift * .7);
+        if (capture) {
+            // Size follows t linearly. Bound the bow by the top edge's travel
+            // so a full-screen capture can shrink away from the screen edge.
+            var dy = d.Y - a.Y;
+            var bow = Math.Min(lift, Math.Min(Math.Abs(dy), Math.Abs(to.Top - from.Top)) * .22);
+            b.Y = a.Y + dy / 3 - bow;
+            c.Y = d.Y - dy / 3 - bow;
+        }
+        var point = MotionCurve.Bezier(a, b, c, d, t);
         var width = from.Width + (to.Width - from.Width) * t; var height = from.Height + (to.Height - from.Height) * t;
         return new Rect(point.X - width / 2, point.Y - height / 2, width, height);
     }

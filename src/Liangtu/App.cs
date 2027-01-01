@@ -140,7 +140,11 @@ public sealed partial class App : Application
         if(SystemParameters.HighContrast) light=SystemColors.WindowColor.R>128;
         return ThemeIcons.Tray(Theme.Current,light);
     }
-    void TrayThemeChanged(object sender, Microsoft.Win32.UserPreferenceChangedEventArgs e) => Dispatcher.BeginInvoke(() => { Theme.Select(Settings.ThemeId); Line.Refresh(); trayIconState = -1; UpdateTray(); });
+    void TrayThemeChanged(object sender, Microsoft.Win32.UserPreferenceChangedEventArgs e)
+    {
+        if (e.Category is Microsoft.Win32.UserPreferenceCategory.General or Microsoft.Win32.UserPreferenceCategory.Color or Microsoft.Win32.UserPreferenceCategory.Accessibility)
+            Dispatcher.BeginInvoke(() => { Theme.Select(Settings.ThemeId); Line.Refresh(); trayIconState = -1; UpdateTray(); });
+    }
     void UpdateTray()
     {
         if (tray != null)
@@ -193,15 +197,15 @@ public sealed partial class App : Application
         foreach (Window window in Windows) {
             var path = window switch { EditorWindow editor => editor.PhotoPath, TrimWindow trim => trim.PhotoPath, _ => null };
             if (!string.Equals(path, full, StringComparison.OrdinalIgnoreCase)) continue;
+            SuspendPinForEdit(p, window);
             if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
             window.Activate();
             return;
         }
         var screen = Line.Screen;
-        if (p.Video)
-            WindowPresenter.Show(new TrimWindow(this, p), screen);
-        else
-            WindowPresenter.Show(new EditorWindow(this, p), screen);
+        Window editorWindow = p.Video ? new TrimWindow(this, p) : new EditorWindow(this, p);
+        SuspendPinForEdit(p, editorWindow);
+        WindowPresenter.Show(editorWindow, screen);
         PlaySound(OperationCue.Edit);
     }
     public void Discard(Card c)

@@ -3,6 +3,10 @@ namespace Liangtu;
 internal sealed class EditorViewport : Grid
 {
     readonly Canvas document = new(), stage = new();
+    readonly Border outline = new() {
+        BorderBrush = Theme.Outline, BorderThickness = new Thickness(1), IsHitTestVisible = false,
+        Effect = new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 9, ShadowDepth = 2, Opacity = .32 }
+    };
     readonly MatrixTransform transform = new();
     readonly ImageViewState view = new();
     Point? panStart;
@@ -19,7 +23,7 @@ internal sealed class EditorViewport : Grid
         ClipToBounds = true; Focusable = true;
         Background = Theme.CanvasSurface;
         document.Children.Add(canvas); document.RenderTransform = transform;
-        stage.Children.Add(document); Children.Add(stage);
+        stage.Children.Add(outline); stage.Children.Add(document); Children.Add(stage);
         SizeChanged += (_, e) => {
             view.ViewSize = e.NewSize;
             if (view.Fitted) view.Fit();
@@ -64,6 +68,10 @@ internal sealed class EditorViewport : Grid
     void Apply()
     {
         transform.Matrix = new Matrix(view.Zoom, 0, 0, view.Zoom, view.Offset.X, view.Offset.Y);
+        // Screen-space chrome stays outside the pixel canvas and keeps a one-DIP stroke.
+        Canvas.SetLeft(outline, view.Offset.X - 1); Canvas.SetTop(outline, view.Offset.Y - 1);
+        outline.Width = view.ImageSize.Width * view.Zoom + 2;
+        outline.Height = view.ImageSize.Height * view.Zoom + 2;
         Changed?.Invoke();
     }
 }

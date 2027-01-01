@@ -52,6 +52,10 @@ public sealed partial class EditorWindow
     }
     void UpdateSelectionView()
     {
+        if (pendingCrop is Rect rect) {
+            DrawCrop(rect);
+            return;
+        }
         selectionLayer.Children.Clear();
         DrawTransformControls();
     }
@@ -113,6 +117,7 @@ public sealed partial class EditorWindow
     internal void PasteSelection()
     {
         if (copiedShape == null && copiedText == null) return;
+        CancelCrop();
         CommitText(); editingText = null; selectedShape = selectedText = null; var delta = new Vector(16 * ++pasteCount, 16 * pasteCount);
         if (copiedShape != null) { var copy = copiedShape.Move(delta) with { Id = Guid.NewGuid() }; shapes.Add(copy); selectedShape = copy.Id; }
         if (copiedText != null) { var copy = copiedText with { Id = Guid.NewGuid(), X = copiedText.X + delta.X, Y = copiedText.Y + delta.Y }; texts.Add(copy); selectedText = copy.Id; }
@@ -130,12 +135,14 @@ public sealed partial class EditorWindow
         foreach (var layer in new[] { canvas, selectionLayer })
         {
             layer.PreviewMouseRightButtonDown += (_, e) => {
+                if (HasPendingCrop) { e.Handled = true; return; }
                 if (Drawing) CancelStroke();
                 SelectAt(e.GetPosition(canvas));
                 e.Handled = true;
             };
             layer.MouseRightButtonUp += (_, e) => {
                 e.Handled = true;
+                if (HasPendingCrop) return;
                 NativeMenu.Show(CreateObjectMenu(), this);
             };
         }

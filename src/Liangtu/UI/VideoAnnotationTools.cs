@@ -32,30 +32,29 @@ public sealed partial class TrimWindow
         foreach (var (name,key,geometry) in AnnotationControls.DrawingTools.Where(x=>x.Name is not ("裁剪" or "橡皮擦"))) {
             var button = new RadioButton { GroupName = "VideoAnnotationTools", Content = ToolbarVisual.Glyph(geometry), IsChecked = name == annotations.Tool };
             button.SetResourceReference(StyleProperty,"ToolbarTool"); VideoChrome.Hint(button,name + " · " + key);
-            button.Checked += (_,_) => SelectVideoTool(name);
+            button.Checked += (_,_) => { if (annotations.Tool != name) SelectVideoTool(name); };
             annotationKeys[key] = button; AddFace(button,name);
         }
         var divider = VideoChrome.Divider(); tools.Children.Add(divider); AddFace(undo,"撤销",true); AddFace(redo,"重做",true);
         var fit = VideoChrome.Icon("适应窗口 · F / Ctrl+0","M3,9 L3,3 L9,3 M15,3 L21,3 L21,9 M21,15 L21,21 L15,21 M9,21 L3,21 L3,15",annotations.Fit); AddFace(fit,"适应",true);
-        var divider2=VideoChrome.Divider();tools.Children.Add(divider2);var toolbarSave=VideoChrome.Icon("保存视频 · Ctrl+S","@save",Save);AddFace(toolbarSave,"保存",true);
         var scroller = new ScrollViewer { Content = tools, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled };
         annotationToolbar = Theme.Panel(scroller,"ToolbarMargin"); DockPanel.SetDock(annotationToolbar,Dock.Top); root.Children.Add(annotationToolbar);
         void ApplyTheme() {
-            var vertical = Theme.Current.Id == "color-play"; var labeled = vertical || Theme.Current.Id == "linen";
+            var vertical = Theme.Current.Id == "color-play";
             if (annotationToolbar.Parent is Panel previous) previous.Children.Remove(annotationToolbar);
             DockPanel.SetDock(annotationToolbar,vertical ? Dock.Left : Dock.Top);
             if (vertical) stage.Children.Insert(0,annotationToolbar); else root.Children.Insert(0,annotationToolbar);
-            AnnotationControls.ToolPanels(annotationToolbar,scroller,tools,new[]{divider,divider2},annotationProperties,annotationMat);
-            foreach (var (button,face,glyph,label,command) in faces) AnnotationControls.ToolFace(button,face,glyph,label,command,root.ActualWidth,button==toolbarSave);
+            AnnotationControls.ToolPanels(annotationToolbar,scroller,tools,new[]{divider},annotationProperties,annotationMat);
+            foreach (var (button,face,glyph,label,command) in faces) AnnotationControls.ToolFace(button,face,glyph,label,command,root.ActualWidth);
             elementTrack.SetElements(annotations.Elements,player.Duration,annotations.SelectedId);
         }
         Theme.Changed += ApplyTheme; Closed += (_,_) => Theme.Changed -= ApplyTheme; ApplyTheme();
         Loaded+=(_,_)=>ApplyTheme();
-        root.SizeChanged += (_,_) => { foreach(var (button,face,glyph,label,command) in faces) AnnotationControls.ToolFace(button,face,glyph,label,command,root.ActualWidth,button==toolbarSave); };
+        root.SizeChanged += (_,_) => { foreach(var (button,face,glyph,label,command) in faces) AnnotationControls.ToolFace(button,face,glyph,label,command,root.ActualWidth); };
     }
     UIElement BuildAnnotationProperties()
     {
-        var row = new StackPanel { Orientation=Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(12,5,12,5) };
+        var row = new StackPanel { Orientation=Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(10,3,10,3) };
         var palette = AnnotationControls.Palette(inkSample,() => { var value = AnnotationColors.Choose(this,annotations.Ink,app.Settings); if (value is Color color) { annotations.Ink = color; annotations.ApplyStyle(); SyncAnnotationProperties(); } }); row.Children.Add(palette);
         foreach (var hex in AnnotationControls.Colors) {
             var color=AnnotationColors.Parse(hex);var button=AnnotationControls.Swatch(hex,"VideoColors",color==annotations.Ink);
@@ -82,9 +81,11 @@ public sealed partial class TrimWindow
         fontChoice.SelectionChanged += (_,_) => ApplyTextStyle(); sizeChoice.LostKeyboardFocus += (_,_) => ApplyTextStyle(); sizeChoice.PreviewKeyDown += (_,e) => { if (e.Key == Key.Enter) { ApplyTextStyle(); e.Handled = true; } };
         sizeChoice.SelectionChanged += (_,_) => { if (!syncingProperties && sizeChoice.SelectedItem is string value) { sizeChoice.Text = value; ApplyTextStyle(); } };
         boldChoice.Click += (_,_) => ApplyTextStyle(); italicChoice.Click += (_,_) => ApplyTextStyle();
-        elementFields.Margin = new Thickness(0,0,0,6);elementFields.Height=30;elementFields.HorizontalAlignment=HorizontalAlignment.Right; elementFields.Children.Add(VideoChrome.Label("显示"));
+        elementFields.Margin = new Thickness(0,0,10,0);elementFields.Height=32;elementFields.HorizontalAlignment=HorizontalAlignment.Right; elementFields.Children.Add(VideoChrome.Label("显示"));
         foreach (var (box,start) in new[] { (elementStart,true),(elementEnd,false) }) {
-            box.Width = 92; box.Height = 30; box.MinHeight = 0; box.Margin = new Thickness(5,0,0,0); box.Padding = new Thickness(5,3,5,3); box.VerticalContentAlignment = VerticalAlignment.Center; VideoChrome.Hint(box,start ? "元素出现时间" : "元素结束时间");
+            VideoChrome.StyleTimeInput(box);
+            box.Margin = new Thickness(5,0,0,0);
+            VideoChrome.Hint(box,start ? "元素出现时间" : "元素结束时间");
             box.LostKeyboardFocus += (_,_) => CommitElementTime(box,start);
             box.PreviewKeyDown += (_,e) => { if (e.Key == Key.Enter) { CommitElementTime(box,start); e.Handled = true; } };
             if (!start) elementFields.Children.Add(VideoChrome.Label("—")); elementFields.Children.Add(box);
@@ -144,7 +145,6 @@ public sealed partial class TrimWindow
         else if (e.Key == Key.D && mods == ModifierKeys.Control) annotations.DuplicateSelected();
         else if (e.Key == Key.C && mods == ModifierKeys.Control) annotations.CopySelected();
         else if (e.Key == Key.V && mods == ModifierKeys.Control) annotations.Paste();
-        else if(e.Key==Key.Q&&mods==ModifierKeys.None)SelectVideoTool("选择");
         else if (e.Key is Key.Left or Key.Right or Key.Up or Key.Down && annotations.SelectedId != null
             && e.OriginalSource is not TimelineThumb && !timeline.IsKeyboardFocusWithin && !elementTrack.IsKeyboardFocusWithin
             && mods is ModifierKeys.None or ModifierKeys.Shift) {

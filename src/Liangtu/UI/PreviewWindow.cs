@@ -41,6 +41,8 @@ public sealed class PreviewWindow : Window
     string hint = "";
     Photo photo;
     readonly Grid body = new();
+    readonly TextBlock zoom = VideoChrome.Label("");
+    EditorViewport? picture;
     readonly TextBlock label = VideoChrome.Label("", 13, false), clock = VideoChrome.Label("", 12, false), status = VideoChrome.Label(""), details = VideoChrome.Label("");
     readonly VideoTimeline timeline = new(false);
     readonly Button play, previous, next, edit;
@@ -58,6 +60,8 @@ public sealed class PreviewWindow : Window
         play = VideoChrome.Icon("播放 · 空格", VideoChrome.Play, () => player?.Toggle());
         edit = VideoChrome.Icon("视频裁剪", VideoChrome.Trim, () => { Close(); app.Edit(this.photo); });
         Content = BuildLayout(); timeline.SeekRequested += value => player?.Seek(value); timeline.ScrubStarted += () => player?.BeginScrub(); timeline.ScrubCompleted += () => player?.EndScrub(); KeyDown += OnKey;
+        PreviewKeyDown += OnKey;
+        DpiChanged += (_, _) => UpdateZoom();
         app.Store.Changed += StoreChanged;
         Closed += (_, _) => {
             closed = true;
@@ -72,11 +76,18 @@ public sealed class PreviewWindow : Window
     {
         var root = new DockPanel(); var top = new DockPanel { Margin = new Thickness(14, 8, 14, 8) };
         var navigation = new StackPanel { Orientation = Orientation.Horizontal }; navigation.Children.Add(previous); navigation.Children.Add(next); navigation.Children.Add(VideoChrome.Divider()); DockPanel.SetDock(navigation, Dock.Left); top.Children.Add(navigation);
-        var actions = new StackPanel { Orientation = Orientation.Horizontal }; actions.Children.Add(edit); actions.Children.Add(VideoChrome.Icon("用默认应用打开", VideoChrome.Open, () => app.Open(photo))); DockPanel.SetDock(actions, Dock.Right); top.Children.Add(actions);
+        var actions = new StackPanel { Orientation = Orientation.Horizontal };
+        zoom.Margin = new Thickness(0, 0, 12, 0);
+        zoom.ToolTip = "滚轮或 + / − 缩放 · 拖动平移 · 双击、F 或 Ctrl+0 适应窗口 · Ctrl+1 实际大小";
+        actions.Children.Add(zoom);
+        actions.Children.Add(edit);
+        actions.Children.Add(VideoChrome.Icon("复制 · Ctrl+C", "@copy", () => _ = CopyCurrent()));
+        actions.Children.Add(VideoChrome.Icon("用默认应用打开", VideoChrome.Open, () => app.Open(photo)));
+        DockPanel.SetDock(actions, Dock.Right); top.Children.Add(actions);
         label.Margin = new Thickness(12, 0, 12, 0); top.Children.Add(label); var header = VideoChrome.Bar(top); DockPanel.SetDock(header, Dock.Top); root.Children.Add(header);
         var bottom = new StackPanel();
         var transport = new Grid { Margin = new Thickness(24, 12, 24, 0) }; transport.ColumnDefinitions.Add(new ColumnDefinition()); transport.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); transport.ColumnDefinitions.Add(new ColumnDefinition());
-        clock.FontFamily = new FontFamily("Segoe UI"); transport.Children.Add(clock);
+        clock.FontFamily = new FontFamily("Segoe UI"); VideoChrome.StyleClock(clock); transport.Children.Add(clock);
         var controls = new StackPanel { Orientation = Orientation.Horizontal }; controls.Children.Add(VideoChrome.Icon("后退 1 秒 · ←", VideoChrome.Back, () => player?.Seek((player?.Position ?? 0) - 1))); controls.Children.Add(play); controls.Children.Add(VideoChrome.Icon("前进 1 秒 · →", VideoChrome.Forward, () => player?.Seek((player?.Position ?? 0) + 1))); Grid.SetColumn(controls, 1); transport.Children.Add(controls);
         details.HorizontalAlignment = HorizontalAlignment.Right; Grid.SetColumn(details, 2); transport.Children.Add(details); videoControls.Children.Add(transport);
         timeline.Margin = new Thickness(24, 0, 24, 4); videoControls.Children.Add(timeline); bottom.Children.Add(videoControls);
@@ -93,6 +104,8 @@ public sealed class PreviewWindow : Window
     void UpdateNavigation()
     {
         pageIndex = Pages.IndexOf(photo);
+        var prefix = Pages.Count > 1 && pageIndex >= 0 ? $"{pageIndex + 1} / {Pages.Count} · " : "";
+        label.Text = prefix + Path.GetFileName(photo.Path);
         previous.IsEnabled = pageIndex > 0;
         next.IsEnabled = pageIndex >= 0 && pageIndex < Pages.Count - 1;
     }
@@ -118,13 +131,16 @@ public sealed class PreviewWindow : Window
         ++copyRequest;
         version = photo.Image;
         player?.Dispose(); player = null; body.Children.Clear();
-        Title = Path.GetFileName(photo.Path) + " — 预览"; label.Text = Path.GetFileName(photo.Path); label.ToolTip = photo.Path;
+        picture?.EndPan();
+        picture = null;
+        zoom.Visibility = photo.Video ? Visibility.Collapsed : Visibility.Visible;
+        Title = Path.GetFileName(photo.Path) + " — 预览"; label.ToolTip = photo.Path;
         UpdateNavigation();
         VideoChrome.Hint(edit, photo.Video ? "视频裁剪" : "图片标注"); edit.Content = VideoChrome.Glyph(photo.Video ? VideoChrome.Trim : VideoChrome.Annotate); timeline.SetDuration(0); clock.Text = "正在载入…"; details.Text = "";
         videoControls.Visibility = photo.Video ? Visibility.Visible : Visibility.Collapsed;
         if (photo.Video)
         {
-            status.Text = hint = "空格播放 / 暂停 · ← / → 定位 · Ctrl+C 复制 · Esc 关闭";
+            status.Text = hint = "空格播放 / 暂停 · ← / → 1 秒 · Shift + ← / → 0.1 秒 · Ctrl+C 复制 · Esc 关闭";
             var current = player = new VideoPlayback(photo.Path, true); body.Children.Add(current.Media);
             current.Opened += () => { if (closed || player != current) return; timeline.SetDuration(current.Duration); details.Text = $"{current.Media.NaturalVideoWidth} × {current.Media.NaturalVideoHeight}"; };
             current.Changed += () => {
@@ -136,17 +152,44 @@ public sealed class PreviewWindow : Window
         }
         else
         {
-            status.Text = hint = "← / → 切换图片 · Ctrl+C 复制 · 空格 / Esc 关闭";
-            var image = new Image { Source = version, Stretch = Stretch.Uniform, Margin = new Thickness(24) };
-            body.Children.Add(image);
+            status.Text = hint = "← / → 切换图片 · 滚轮缩放 · 拖动平移 · 双击或 F 适应 · Ctrl+1 实际大小 · Ctrl+C 复制 · 空格 / Esc 关闭";
+            var image = new Image { Source = version, Stretch = Stretch.Fill };
+            RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
+            var canvas = new Canvas();
+            canvas.Children.Add(image);
+            picture = new EditorViewport(canvas) { PanMode = true };
+            picture.Changed += UpdateZoom;
+            body.Children.Add(picture);
+            SetPictureSize(image, version);
             _ = LoadPicture(image, photo.Path, decoder.Start());
         }
+    }
+    void SetPictureSize(Image target, BitmapSource bitmap)
+    {
+        target.Width = bitmap.PixelWidth;
+        target.Height = bitmap.PixelHeight;
+        picture!.SetImageSize(bitmap.PixelWidth, bitmap.PixelHeight);
+    }
+    void UpdateZoom()
+    {
+        if (picture == null) return;
+        zoom.Text = $"{picture.Zoom * VisualTreeHelper.GetDpi(picture).DpiScaleX * 100:0.#}%";
+    }
+    protected override void OnPreviewMouseDoubleClick(MouseButtonEventArgs e)
+    {
+        base.OnPreviewMouseDoubleClick(e);
+        if (e.ChangedButton != MouseButton.Left || picture?.IsMouseOver != true) return;
+        picture.EndPan();
+        picture.Fit();
+        e.Handled = true;
     }
     async Task LoadPicture(Image target, string path, CancellationToken token)
     {
         try {
             var bitmap = await decoder.Load(path, token);
-            if (!token.IsCancellationRequested) target.Source = bitmap;
+            if (token.IsCancellationRequested) return;
+            target.Source = bitmap;
+            SetPictureSize(target, bitmap);
         } catch (Exception e) {
             if (!token.IsCancellationRequested && status.Text == hint) status.Text = "无法预览：" + e.Message;
         }
@@ -180,8 +223,19 @@ public sealed class PreviewWindow : Window
         if (e.Key == Key.C && Keyboard.Modifiers == ModifierKeys.Control) { if (!e.IsRepeat) _ = CopyCurrent(); }
         else if (e.Key == Key.Escape) Close();
         else if (e.Key == Key.Space) { if (photo.Video) player?.Toggle(); else Close(); }
-        else if (e.Key == Key.Left) { if (photo.Video) player?.Seek((player?.Position ?? 0) - 1); else Navigate(-1); }
-        else if (e.Key == Key.Right) { if (photo.Video) player?.Seek((player?.Position ?? 0) + 1); else Navigate(1); }
+        else if (e.Key is Key.Left or Key.Right) {
+            var direction = e.Key == Key.Left ? -1 : 1;
+            if (player != null) player.Seek(player.Position + direction * (Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) ? .1 : 1));
+            else Navigate(direction);
+        }
+        else if (picture != null) {
+            var mods = Keyboard.Modifiers;
+            if (e.Key == Key.F && mods == ModifierKeys.None || e.Key is Key.D0 or Key.NumPad0 && mods == ModifierKeys.Control) picture.Fit();
+            else if (e.Key is Key.D1 or Key.NumPad1 && mods == ModifierKeys.Control) picture.SetZoom(1 / VisualTreeHelper.GetDpi(picture).DpiScaleX);
+            else if (e.Key is Key.Add or Key.OemPlus) picture.ZoomBy(1.25);
+            else if (e.Key is Key.Subtract or Key.OemMinus) picture.ZoomBy(.8);
+            else return;
+        }
         else return; e.Handled = true;
     }
 }

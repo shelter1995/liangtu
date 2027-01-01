@@ -55,9 +55,9 @@ internal static class PinMorphChecks
                 Check("return starts with the pinned panel rather than a scaled theme mat",()=>{Assert(returnFirstFrame!=null,"No return frame");Near(returnFirstFrame!.Value,pinFrame);});
                 Check("Escape moves the picture while the shelf is still revealing",()=>Assert(returnedMoved is double ms&&ms<200,"First return movement ms="+returnedMoved));
                 log.Add($"MEASURE direct-commit-motion={pinMoved:F2}ms; Escape-motion={returnedMoved:F2}ms; outbound-last={pinLastFrame}; return-first={returnFirstFrame}; pin-panel={pinFrame}");
-                Check("manual pin return moves immediately while ordinary capture still stages its peg",()=>{
+                Check("manual pin return and ordinary capture both move during peg opening",()=>{
                     Assert(ArrivalPhase.PinReturn(.03).Picture>0&&ArrivalPhase.PinReturn(.03).PictureVisible,"Quick return retained a picture lead-in");
-                    Assert(!ArrivalPhase.At(.18).PictureVisible&&ArrivalPhase.At(.18).Picture==0,"Ordinary screenshot choreography changed");
+                    Assert(ArrivalPhase.At(.03) is { PictureVisible:true, Picture:>0, PegOpen:>0 and <1 },"Ordinary screenshot waited for the peg");
                 });
                 var preview=new PinnedImageWindow(app,photo);preview.ShowOn(line.Screen,true);preview.FinishTransfer();await Task.Delay(180);
                 try {

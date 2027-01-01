@@ -187,6 +187,7 @@ internal static class EditorChecks
                 editor.Redo(); Assert(preview.SequenceEqual(Pixels(editor.Flatten())));
                 editor.SelectTool("裁剪"); editor.BeginStroke(new Point(20, 20)); editor.MoveStroke(new Point(100, 60), true);
                 Assert(!editor.UpdateShapeConstraint(true)); editor.EndStroke(new Point(100, 60), true);
+                Assert(editor.PendingCrop == new Rect(20,20,80,40)); editor.ConfirmCrop();
                 Assert(editor.Flatten().PixelWidth == 80 && editor.Flatten().PixelHeight == 40);
             } finally { editor.CloseWithoutPrompt(); }
         });
@@ -239,10 +240,91 @@ internal static class EditorChecks
             try {
                 editor.SelectTool("矩形"); editor.BeginStroke(new Point(100, 100)); editor.EndStroke(new Point(300, 200)); var marked = Pixels(editor.Flatten());
                 editor.Undo(); editor.SelectTool("裁剪"); editor.BeginStroke(new Point(20, 20)); editor.EndStroke(new Point(20, 20)); editor.Redo(); Assert(marked.SequenceEqual(Pixels(editor.Flatten())));
-                editor.BeginStroke(new Point(50, 50)); editor.EndStroke(new Point(450, 250)); Assert(editor.Flatten().PixelWidth == 400 && editor.Flatten().PixelHeight == 200);
+                editor.BeginStroke(new Point(50, 50)); editor.EndStroke(new Point(450, 250)); editor.ConfirmCrop(); Assert(editor.Flatten().PixelWidth == 400 && editor.Flatten().PixelHeight == 200);
                 editor.Rotate(); Assert(editor.Flatten().PixelWidth == 200 && editor.Flatten().PixelHeight == 400);
                 var rotated = Pixels(editor.Flatten()); editor.Undo(); editor.Redo(); Assert(rotated.SequenceEqual(Pixels(editor.Flatten())));
                 editor.SelectTool("橡皮擦"); editor.BeginStroke(new Point(100, 100)); editor.EndStroke(new Point(105, 100)); editor.Undo(); Assert(rotated.SequenceEqual(Pixels(editor.Flatten())));
+            } finally { editor.CloseWithoutPrompt(); }
+        });
+
+        test("pending crop adjusts all eight handles, clamps, moves and commits only on Enter", () => {
+            var editor = Create();
+            try {
+                var root = (FrameworkElement)editor.Content;
+                using var source = new System.Windows.Interop.HwndSource(new System.Windows.Interop.HwndSourceParameters("Crop keys") {
+                    Width = 1, Height = 1, WindowStyle = 0
+                });
+                void Drag(Point from, Point to) { editor.BeginStroke(from); editor.MoveStroke(to); editor.EndStroke(to); }
+                void KeyPress(Key key) {
+                    var args = new KeyEventArgs(Keyboard.PrimaryDevice, source, Environment.TickCount, key) { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+                    editor.RaiseEvent(args); Assert(args.Handled);
+                }
+                editor.SelectTool("矩形"); Drag(new(110,110), new(230,180));
+                var shape = editor.Shapes.Single().Bounds;
+                editor.SelectTool("文字"); editor.BeginStroke(new(160,150));
+                TextChecks.Descendants(root).OfType<TextBox>().Single(t => t.AcceptsReturn && !t.IsReadOnly).Text = "裁剪";
+                editor.SelectTool("裁剪");
+                var before = Pixels(editor.Flatten());
+                Drag(new(50,50),new(450,250));
+                Assert(editor.PendingCrop == new Rect(50,50,400,200));
+                editor.Viewport.SetZoom(1.5);
+                foreach (var handle in new[] { new Point(50,50), new(250,50), new(450,50), new(450,150),
+                    new(450,250), new(250,250), new(50,250), new(50,150) }) {
+                    var delta = new Vector(handle.X == 250 ? 0 : 7, handle.Y == 150 ? 0 : 5);
+                    Drag(handle, handle + delta);
+                    Assert(editor.PendingCrop == new Rect(new Point(handle.X == 50 ? 57 : 50,handle.Y == 50 ? 55 : 50),
+                        new Point(handle.X == 450 ? 457 : 450,handle.Y == 250 ? 255 : 250)));
+                    Drag(handle + delta, handle);
+                }
+                Drag(new(250,150),new(-100,-100)); Assert(editor.PendingCrop == new Rect(0,0,400,200));
+                Drag(new(200,100),new(260,140)); Assert(editor.PendingCrop == new Rect(60,40,400,200));
+                Assert(Pixels(editor.Flatten()).SequenceEqual(before));
+                KeyPress(Key.Enter);
+                Assert(!editor.HasPendingCrop && editor.Flatten().PixelWidth == 400 && editor.Flatten().PixelHeight == 200);
+                Assert(editor.Texts.Single() is { X:100,Y:110 } && editor.Shapes.Single().Bounds.TopLeft == shape.TopLeft - new Vector(60,40));
+                var after = Pixels(editor.Flatten());
+                editor.Undo(); Assert(before.SequenceEqual(Pixels(editor.Flatten())));
+                Drag(new(10,10),new(12.9,90)); Assert(!editor.HasPendingCrop);
+                Drag(new(10,10),new(300,200)); Drag(new(300,200),new(-1,-1));
+                Assert(editor.PendingCrop == new Rect(10,10,3,3));
+                KeyPress(Key.Escape); Assert(app.Windows.OfType<EditorWindow>().Contains(editor) && !editor.HasPendingCrop);
+                Drag(new(30,30),new(400,200)); editor.CancelCrop(); Assert(!editor.HasPendingCrop);
+                Drag(new(30,30),new(400,200)); KeyPress(Key.Q); Assert(!editor.HasPendingCrop);
+                Assert(TextChecks.Descendants(root).OfType<RadioButton>().Single(b => Equals(b.ToolTip,"选择 · Q")).IsChecked == true);
+                KeyPress(Key.B);
+                Assert(TextChecks.Descendants(root).OfType<RadioButton>().Single(b => Equals(b.ToolTip,"画笔 · B")).IsChecked == true);
+                editor.SelectTool("裁剪"); Drag(new(30,30),new(400,200));
+                editor.Redo(); Assert(!editor.HasPendingCrop && after.SequenceEqual(Pixels(editor.Flatten())));
+                DataObject? published = null;
+                editor.PublishResult = data => published = data;
+                TextChecks.Descendants(root).OfType<Button>().Single(b => (b.ToolTip as string)?.StartsWith("复制结果") == true)
+                    .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Assert(published != null && ClipboardImage.Excluded(published) && after.SequenceEqual(Pixels(ClipboardImage.Read(published)!)));
+                Assert(TextChecks.Descendants(root).OfType<TextBlock>().Any(t => t.Text == "已复制编辑结果"));
+            } finally { editor.CloseWithoutPrompt(); }
+        });
+
+        test("pending crop buttons, save cancellation, rotate and undo keep document state consistent", () => {
+            var editor = Create();
+            try {
+                var root = (FrameworkElement)editor.Content;
+                var original = editor.Flatten();
+                editor.Rotate(); editor.SelectTool("裁剪");
+                void Frame() {
+                    editor.BeginStroke(new(20,20)); editor.EndStroke(new(260,220));
+                    root.UpdateLayout(); Assert(editor.HasPendingCrop);
+                }
+                void Click(string label) => TextChecks.Descendants(root).OfType<Button>().Single(b => Equals(b.Content,label))
+                    .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Frame(); Click("取消 (Esc)"); Assert(!editor.HasPendingCrop);
+                Frame(); editor.ConfirmSaveTarget = _ => SaveTargetDecision.Cancel;
+                TextChecks.Descendants(root).OfType<Button>().Single(b => Equals(b.ToolTip,EditorSave.Hint))
+                    .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Assert(!editor.HasPendingCrop && !editor.IsSaving);
+                Frame(); editor.Undo(); Assert(!editor.HasPendingCrop && Pixels(original).SequenceEqual(Pixels(editor.Flatten())));
+                Frame(); editor.Rotate(); Assert(!editor.HasPendingCrop && editor.Flatten().PixelWidth == original.PixelHeight);
+                Frame(); Click("确认裁剪 (Enter)");
+                Assert(!editor.HasPendingCrop && editor.Flatten().PixelWidth == 240 && editor.Flatten().PixelHeight == 200);
             } finally { editor.CloseWithoutPrompt(); }
         });
 

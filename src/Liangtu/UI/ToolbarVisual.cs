@@ -23,7 +23,8 @@ internal sealed class ToolGlyph : FrameworkElement
     {
         base.OnRender(dc); if (ActualWidth <= 0 || ActualHeight <= 0) return;
         dc.PushTransform(new ScaleTransform(ActualWidth / 24, ActualHeight / 24));
-        var line = new Pen(Ink, 1.65) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round };
+        var size = Math.Min(ActualWidth, ActualHeight);
+        var line = new Pen(Ink, 1.65 * Math.Sqrt(18 / size)) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round };
         void Draw(string data) => dc.DrawGeometry(null, line, Path(data));
         void Pencil()
         {
@@ -34,6 +35,7 @@ internal sealed class ToolGlyph : FrameworkElement
             case "@basket": Draw("M3,9 L21,9 L19,20 L5,20 Z M8,9 L10,4 M16,9 L14,4 M9,13 L9,16 M15,13 L15,16"); break;
             case "@pin": Draw("M9,3 L17,3 M10,3 L10,9 L7,13 L7,15 L19,15 L19,13 L16,9 L16,3 M13,15 L13,22"); break;
             case "@copy": Draw("M8,8 L20,8 L20,21 L8,21 Z M16,5 L16,3 L3,3 L3,16 L5,16"); break;
+            case "@select": Draw("M4,2.5 L20,12 L13.3,13.1 L17.4,20 L14,22 L10,15 L5.5,20 Z"); break;
             case "@pencil": Pencil(); break;
             case "@annotate":
                 Draw("M17,5 L4,5 Q3,5 3,6 L3,19 Q3,20 4,20 L12,20 M5,15 L8,11 L11,14");
